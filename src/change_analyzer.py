@@ -35,21 +35,24 @@ class ChangeAnalyzer:
     def __init__(self, repo_root: Optional[str] = None):
         self.repo_root = Path(repo_root) if repo_root else Path.cwd()
 
-    def get_git_diff(self, base_ref: Optional[str] = None) -> str:
-        """Retrieves raw Git diff from working directory or against a base commit."""
+    def get_git_diff(self, base_ref: Optional[str] = None, path_filter: Optional[str] = None) -> str:
+        """Retrieves raw Git diff from working directory or against a base commit, optionally filtered by path."""
         cmd = ["git", "diff"]
         if base_ref:
             cmd.append(base_ref)
+        if path_filter:
+            cmd.extend(["--", path_filter])
         try:
             res = subprocess.run(
                 cmd,
                 cwd=str(self.repo_root),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=True
             )
-            return res.stdout
+            return res.stdout or ""
         except Exception as e:
             return ""
 
@@ -138,6 +141,10 @@ class ChangeAnalyzer:
 
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # Ignore generic dunder methods (__init__, __repr__, etc.)
+                if node.name.startswith("__") and node.name.endswith("__"):
+                    continue
+
                 start = node.lineno
                 end = getattr(node, "end_lineno", start)
                 # Check overlap with affected lines

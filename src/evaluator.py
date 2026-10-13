@@ -131,7 +131,7 @@ class Evaluator:
             is_winner = "ChangeEcho" in name
             style_row = "bold" if is_winner else ""
             table.add_row(
-                name + (" ⭐ (Proposed)" if is_winner else ""),
+                name + (" [PROPOSED]" if is_winner else ""),
                 str(metrics.tests_executed),
                 str(metrics.regressions_detected),
                 f"{metrics.detection_rate_pct}%",

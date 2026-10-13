@@ -48,7 +48,7 @@ class ReportGenerator:
         self.console.print(f"[bold yellow]Modified Functions:[/bold yellow] {', '.join(mod_funcs) if mod_funcs else 'None detected'}")
         if change_res.detected_semantic_hints:
             for hint in change_res.detected_semantic_hints:
-                self.console.print(f"  [red]• {hint}[/red]")
+                self.console.print(f"  [red]- {hint}[/red]")
 
         # 2. Blast Radius & Downstream Workflows
         affected_callers = [f for f, d in dep_res.affected_functions.items() if d > 0]
@@ -57,7 +57,7 @@ class ReportGenerator:
         # 3. LLM Reasoning Summary
         self.console.print(f"[bold green]LLM Semantic Risk ({llm_res.source}):[/bold green] {llm_res.change_summary}")
         if llm_res.is_boundary_regression:
-            self.console.print("  [bold red]⚠️  CRITICAL: Exact boundary regression predicted![/bold red]")
+            self.console.print("  [bold red][!] CRITICAL: Exact boundary regression predicted![/bold red]")
 
         # 4. Prioritized Test Suite Table
         table = Table(title="Prioritized Minimal Regression Test Suite", show_lines=True)
@@ -96,11 +96,11 @@ class ReportGenerator:
         # 5. Regression Outcome Summary
         self.console.print(Panel(
             f"[bold]Execution Summary:[/bold]\n"
-            f"• Tests Executed: [bold]{exec_summary.total_tests_run}[/bold] (Filtered down from {selection_res.total_candidates} total candidates)\n"
-            f"• Real Regressions Detected: [bold red]{len(exec_summary.detected_regressions)}[/bold red]\n"
-            f"• Passed Tests: [bold green]{exec_summary.passed_count}[/bold green]\n"
-            f"• Total Execution Time: [bold]{exec_summary.total_duration_seconds}s[/bold]\n"
-            f"• Detection Efficiency: [bold yellow]{(len(exec_summary.detected_regressions) / max(exec_summary.total_tests_run, 1)):.2f} regressions/test[/bold yellow]",
+            f"- Tests Executed: [bold]{exec_summary.total_tests_run}[/bold] (Filtered down from {selection_res.total_candidates} total candidates)\n"
+            f"- Real Regressions Detected: [bold red]{len(exec_summary.detected_regressions)}[/bold red]\n"
+            f"- Passed Tests: [bold green]{exec_summary.passed_count}[/bold green]\n"
+            f"- Total Execution Time: [bold]{exec_summary.total_duration_seconds}s[/bold]\n"
+            f"- Detection Efficiency: [bold yellow]{(len(exec_summary.detected_regressions) / max(exec_summary.total_tests_run, 1)):.2f} regressions/test[/bold yellow]",
             title="Outcome & Efficiency",
             border_style="green" if not exec_summary.detected_regressions else "red"
         ))

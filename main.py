@@ -109,9 +109,9 @@ def run_pipeline(args):
 
     # Step 1: Detect Code Change (Git Diff)
     change_analyzer = ChangeAnalyzer(repo_root=str(REPO_ROOT))
-    raw_diff = change_analyzer.get_git_diff()
+    raw_diff = change_analyzer.get_git_diff(path_filter="examples/placement_portal")
 
-    if not raw_diff.strip():
+    if not raw_diff or not raw_diff.strip():
         # Fallback synthetic diff for demonstration if git diff is clean
         raw_diff = """
 diff --git a/examples/placement_portal/eligibility.py b/examples/placement_portal/eligibility.py
@@ -185,8 +185,8 @@ diff --git a/examples/placement_portal/eligibility.py b/examples/placement_porta
     html_path = reporter.save_html_report(change_res, dep_res, llm_res, selection_res, exec_summary)
 
     print(f"\n[Generated Reports]")
-    print(f"• JSON Artifact: {json_path}")
-    print(f"• HTML Interactive Report: {html_path}")
+    print(f"- JSON Artifact: {json_path}")
+    print(f"- HTML Interactive Report: {html_path}")
 
     # Step 8: Optional Comparative Evaluation (Baselines A & B)
     if args.evaluate:
@@ -206,7 +206,7 @@ diff --git a/examples/placement_portal/eligibility.py b/examples/placement_porta
         evaluator.display_evaluation_table(eval_report)
         eval_json = REPO_ROOT / "reports" / "benchmark_evaluation.json"
         evaluator.save_evaluation_json(eval_report, str(eval_json))
-        print(f"• Benchmark JSON Artifact: {eval_json}")
+        print(f"- Benchmark JSON Artifact: {eval_json}")
 
 
 def main():

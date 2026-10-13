@@ -31,6 +31,7 @@ class ExecutionSummary:
 
 class TestRunner:
     """Executes a list of specified tests and monitors regression failures."""
+    __test__ = False
 
     def __init__(self, repo_root: Optional[str] = None, python_executable: Optional[str] = None):
         self.repo_root = Path(repo_root) if repo_root else Path.cwd()
@@ -79,7 +80,8 @@ class TestRunner:
                 cwd=str(self.repo_root),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=30
             )
             duration = round(time.time() - t0, 3)

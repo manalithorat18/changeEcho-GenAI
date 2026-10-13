@@ -32,6 +32,7 @@ class TestSelectionResult:
 
 class TestSelector:
     """Fuses static, dynamic, and semantic signals to prioritize tests."""
+    __test__ = False
 
     def __init__(self, config: Optional[ChangeEchoConfig] = None):
         self.config = config or DEFAULT_CONFIG
@@ -89,9 +90,19 @@ class TestSelector:
         for i, item in enumerate(scored_list, 1):
             item.rank = i
 
+        # Strategy-specific threshold for minimal suite selection
+        if strategy == "CHANGEECHO_TRI_SIGNAL":
+            cutoff = 0.72  # Multi-signal high confidence cutoff for minimal suite
+        elif strategy == "BASELINE_A_DEP_ONLY":
+            cutoff = 0.40  # Selects all structurally reachable callers/callees
+        elif strategy == "BASELINE_B_LLM_ONLY":
+            cutoff = 0.65  # Selects LLM-flagged tests
+        else:
+            cutoff = self.config.min_selection_score
+
         # Filter by threshold or budget
         limit = budget_limit or self.config.max_test_suite_size
-        selected = [t for t in scored_list if t.total_score >= self.config.min_selection_score]
+        selected = [t for t in scored_list if t.total_score >= cutoff]
 
         # In case the threshold is strict, ensure at least the top candidate is kept
         if not selected and scored_list:

@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ChangeEcho — GenAI Regression Testing & Change Impact Intelligence</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="app-layout">
+        <!-- Sidebar Navigation & Controls -->
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="brand-icon">⚡</div>
+                <div class="brand-text">
+                    <h2>ChangeEcho</h2>
+                    <span>Tri-Signal GenAI Testing</span>
+                </div>
+            </div>
+
+            <div class="sidebar-section">
+                <label class="section-label">Codebase State</label>
+                <div class="state-card" id="codeStateCard">
+                    <div class="state-pill" id="statePill">
+                        <span class="status-dot"></span>
+                        <span id="stateText">Loading...</span>
+                    </div>
+                    <div class="state-actions">
+                        <button id="btnMutate" class="btn btn-danger btn-sm">🔴 Apply Mutation (>= &rarr; >)</button>
+                        <button id="btnRevert" class="btn btn-outline btn-sm">🟢 Revert to Baseline</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="sidebar-section">
+                <label class="section-label">Input Method</label>
+                <div class="radio-group">
+                    <label class="radio-label">
+                        <input type="radio" name="inputMode" value="preset" checked>
+                        <span>1. Canonical Scenario (Diff)</span>
+                    </label>
+                    <label class="radio-label">
+                        <input type="radio" name="inputMode" value="editor">
+                        <span>2. Live Code Editor</span>
+                    </label>
+                    <label class="radio-label">
+                        <input type="radio" name="inputMode" value="diff">
+                        <span>3. Paste Custom Git Diff</span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="sidebar-section">
+                <label class="section-label">Execution Budget & Weights</label>
+                <div class="control-item">
+                    <div class="control-header">
+                        <span>Test Budget</span>
+                        <strong id="budgetVal">3 tests</strong>
+                    </div>
+                    <input type="range" id="sliderBudget" min="1" max="9" value="3" class="slider">
+                </div>
+
+                <div class="control-item">
+                    <div class="control-header">
+                        <span>Dependency Weight (w<sub>dep</sub>)</span>
+                        <strong id="wDepVal">0.30</strong>
+                    </div>
+                    <input type="range" id="sliderWDep" min="0" max="1" step="0.05" value="0.30" class="slider">
+                </div>
+
+                <div class="control-item">
+                    <div class="control-header">
+                        <span>Trace Weight (w<sub>trace</sub>)</span>
+                        <strong id="wTraceVal">0.35</strong>
+                    </div>
+                    <input type="range" id="sliderWTrace" min="0" max="1" step="0.05" value="0.35" class="slider">
+                </div>
+
+                <div class="control-item">
+                    <div class="control-header">
+                        <span>LLM Semantic Weight (w<sub>llm</sub>)</span>
+                        <strong id="wLlmVal">0.35</strong>
+                    </div>
+                    <input type="range" id="sliderWLlm" min="0" max="1" step="0.05" value="0.35" class="slider">
+                </div>
+            </div>
+
+            <div class="sidebar-footer">
+                <button id="btnRunAnalyze" class="btn btn-primary btn-block">🚀 Run Tri-Signal Analysis</button>
+            </div>
+        </aside>
+
+        <!-- Main Content Area -->
+        <main class="main-content">
+            <!-- Top App Bar -->
+            <header class="topbar">
+                <div class="topbar-left">
+                    <nav class="tabs">
+                        <button class="tab-btn active" data-tab="tabSignals">
+                            <span>🔍</span> Tri-Signal Intelligence
+                        </button>
+                        <button class="tab-btn" data-tab="tabSuite">
+                            <span>🧪</span> Prioritized Regression Suite
+                        </button>
+                        <button class="tab-btn" data-tab="tabBenchmark">
+                            <span>📈</span> Comparative Benchmark
+                        </button>
+                    </nav>
+                </div>
+                <div class="topbar-right">
+                    <div class="pill-badge">
+                        <span class="pulse-indicator"></span>
+                        <span id="topStatusIndicator">Baseline Clean</span>
+                    </div>
+                </div>
+            </header>
+
+            <!-- TAB 1: Code & Tri-Signal Intelligence -->
+            <section id="tabSignals" class="tab-pane active">
+                <!-- Section 1: Code & Diff Workspace -->
+                <div class="card card-hero">
+                    <div class="card-header flex-between">
+                        <div>
+                            <h3 class="card-title">1. Target Codebase & Modification Input</h3>
+                            <p class="card-subtitle">Inspect source code, view unified Git diff, or edit code directly</p>
+                        </div>
+                        <div id="diffAlertBadge" class="badge badge-clean">Baseline Clean</div>
+                    </div>
+
+                    <!-- Input Editor Container (Dynamic per radio mode) -->
+                    <div id="customDiffContainer" class="editor-subpanel hidden">
+                        <label class="subpanel-label">Paste Unified Git Diff Patch:</label>
+                        <textarea id="customDiffInput" rows="5" class="code-textarea" placeholder="Paste diff --git a/... b/..."></textarea>
+                    </div>
+
+                    <div class="grid grid-2 code-workspace">
+                        <div class="code-panel">
+                            <div class="code-panel-header">
+                                <span class="file-path">📄 examples/placement_portal/eligibility.py</span>
+                                <button id="btnSaveCode" class="btn btn-sm btn-outline hidden">💾 Save & Re-analyze</button>
+                            </div>
+                            <div id="codeDisplayWrapper" class="code-content">
+                                <pre><code id="sourceCodeBlock" class="language-python"># Loading source code...</code></pre>
+                            </div>
+                            <textarea id="codeEditorArea" class="code-textarea hidden" rows="10"></textarea>
+                        </div>
+
+                        <div class="code-panel">
+                            <div class="code-panel-header">
+                                <span class="file-path">⚡ Unified Git Diff (Changes Detected)</span>
+                                <span id="diffStats" class="text-muted">0 additions, 0 deletions</span>
+                            </div>
+                            <div class="code-content diff-content">
+                                <pre><code id="gitDiffBlock" class="language-diff">No uncommitted changes detected. Codebase matches clean baseline.</code></pre>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Section 2: Tri-Signal Intelligence Grid -->
+                <div class="signals-header">
+                    <h3>2. Tri-Signal Impact Breakdown</h3>
+                    <p>ChangeEcho fuses structural topology, dynamic execution traces, and GenAI semantic reasoning.</p>
+                </div>
+
+                <div class="grid grid-3">
+                    <!-- Signal 1: Dependency Graph -->
+                    <div class="card signal-card">
+                        <div class="signal-header">
+                            <div class="signal-icon icon-cyan">🕸️</div>
+                            <div>
+                                <h4>Signal 1: Dependency Graph</h4>
+                                <span class="signal-tag">Static AST Blast Radius</span>
+                            </div>
+                        </div>
+                        <div class="signal-body">
+                            <div class="metric-row">
+                                <span class="label">Modified Target:</span>
+                                <code id="sig1Target">is_eligible()</code>
+                            </div>
+                            <div class="metric-row">
+                                <span class="label">Downstream Blast Radius:</span>
+                            </div>
+                            <ul id="sig1AffectedList" class="workflow-list">
+                                <li>Loading callers...</li>
+                            </ul>
+                            <div class="callout callout-cyan">
+                                Traces structural caller-callee reachability across the AST.
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Signal 2: Execution Traces -->
+                    <div class="card signal-card">
+                        <div class="signal-header">
+                            <div class="signal-icon icon-emerald">⏱️</div>
+                            <div>
+                                <h4>Signal 2: Execution Traces</h4>
+                                <span class="signal-tag">Runtime Test Invocations</span>
+                            </div>
+                        </div>
+                        <div class="signal-body">
+                            <div class="trace-matrix-summary">
+                                <div class="metric-row">
+                                    <span class="label">Traced Tests:</span>
+                                    <strong id="sig2TestCount">9 tests</strong>
+                                </div>
+                            </div>
+                            <div class="mini-table-container">
+                                <table class="mini-table" id="traceMatrixTable">
+                                    <thead>
+                                        <tr>
+                                            <th>Test</th>
+                                            <th>Executed Functions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="traceMatrixBody">
+                                        <tr><td colspan="2">Tracing tests...</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div class="callout callout-emerald">
+                                Captures execution paths recorded at runtime via <code>sys.settrace</code>.
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Signal 3: GenAI Reasoning -->
+                    <div class="card signal-card">
+                        <div class="signal-header">
+                            <div class="signal-icon icon-purple">🧠</div>
+                            <div>
+                                <h4>Signal 3: GenAI Reasoning</h4>
+                                <span class="signal-tag" id="sig3Source">LLM Semantic Engine</span>
+                            </div>
+                        </div>
+                        <div class="signal-body">
+                            <div id="boundaryAlertCard" class="boundary-alert">
+                                <strong>⚠️ Boundary Mutation Detected!</strong>
+                                <p>Strict inequality (<code>></code>) drops exact threshold matches.</p>
+                            </div>
+                            <div class="metric-row">
+                                <span class="label">Semantic Insight:</span>
+                            </div>
+                            <p id="sig3Summary" class="text-sm text-dim">Analyzing semantics...</p>
+                            <div class="metric-row" style="margin-top: 10px;">
+                                <span class="label">Hypotheses:</span>
+                            </div>
+                            <ul id="sig3HypothesesList" class="hypotheses-list">
+                                <li>Generating test scenarios...</li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- TAB 2: Prioritized Regression Suite -->
+            <section id="tabSuite" class="tab-pane">
+                <div class="card">
+                    <div class="card-header flex-between">
+                        <div>
+                            <h3 class="card-title">Prioritized Minimal Regression Test Suite</h3>
+                            <p class="card-subtitle">Tests ranked by multi-signal fusion: Score = w<sub>dep</sub>·S<sub>dep</sub> + w<sub>trace</sub>·S<sub>trace</sub> + w<sub>llm</sub>·S<sub>llm</sub></p>
+                        </div>
+                        <div class="flex-gap">
+                            <button id="btnRunTests" class="btn btn-primary">▶ Execute Prioritized Tests</button>
+                        </div>
+                    </div>
+
+                    <!-- Metrics Header -->
+                    <div class="grid grid-4 metrics-grid">
+                        <div class="metric-box">
+                            <span class="metric-lbl">Tests Selected</span>
+                            <div class="metric-val" id="metricSelectedCount">- / 9</div>
+                            <span class="metric-sub" id="metricCandidates">Candidates: 9</span>
+                        </div>
+                        <div class="metric-box">
+                            <span class="metric-lbl">Regressions Caught</span>
+                            <div class="metric-val text-danger" id="metricRegressionsCount">-</div>
+                            <span class="metric-sub" id="metricRegressionRate">Rate: -%</span>
+                        </div>
+                        <div class="metric-box">
+                            <span class="metric-lbl">Detection Efficiency</span>
+                            <div class="metric-val text-warning" id="metricEfficiency">-</div>
+                            <span class="metric-sub">Regressions / Test</span>
+                        </div>
+                        <div class="metric-box">
+                            <span class="metric-lbl">Execution Time</span>
+                            <div class="metric-val text-cyan" id="metricDuration">-s</div>
+                            <span class="metric-sub">Pytest execution cost</span>
+                        </div>
+                    </div>
+
+                    <!-- Test Queue Table -->
+                    <div class="table-container">
+                        <table class="data-table" id="testQueueTable">
+                            <thead>
+                                <tr>
+                                    <th width="70">Rank</th>
+                                    <th>Candidate Test</th>
+                                    <th width="120">Total Score</th>
+                                    <th width="90">S<sub>dep</sub></th>
+                                    <th width="90">S<sub>trace</sub></th>
+                                    <th width="90">S<sub>llm</sub></th>
+                                    <th width="140">Execution Status</th>
+                                    <th>Signal Rationale</th>
+                                </tr>
+                            </thead>
+                            <tbody id="testQueueBody">
+                                <tr><td colspan="8" class="text-center">Run analysis to populate suite.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Failure Logs Container -->
+                    <div id="failureLogsSection" class="failure-logs-section hidden">
+                        <h4>⚠️ Regression Details & Stack Traces</h4>
+                        <div id="failureCardsList"></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- TAB 3: Comparative Benchmark -->
+            <section id="tabBenchmark" class="tab-pane">
+                <div class="card">
+                    <div class="card-header flex-between">
+                        <div>
+                            <h3 class="card-title">Empirical Benchmark: ChangeEcho vs. Baselines</h3>
+                            <p class="card-subtitle">Evaluates Detection Rate, Execution Cost, and Regressions Detected per Test Execution.</p>
+                        </div>
+                        <button id="btnRunBenchmark" class="btn btn-outline">🔄 Re-Run Benchmark</button>
+                    </div>
+
+                    <!-- Benchmark Table -->
+                    <div class="table-container">
+                        <table class="data-table" id="benchmarkTable">
+                            <thead>
+                                <tr>
+                                    <th>Approach</th>
+                                    <th class="text-center">Tests Executed</th>
+                                    <th class="text-center">Regressions Caught</th>
+                                    <th class="text-center">Detection Rate (%)</th>
+                                    <th class="text-center">Efficiency (Regr / Test)</th>
+                                    <th class="text-center">Time (s)</th>
+                                </tr>
+                            </thead>
+                            <tbody id="benchmarkBody">
+                                <tr><td colspan="6" class="text-center">Loading comparative benchmark...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Visual Comparison Bar Chart -->
+                    <div class="chart-card">
+                        <h4>Detection Efficiency Comparison (Regressions per Test Execution)</h4>
+                        <div class="chart-bars" id="chartBarsContainer">
+                            <!-- Injected by JS -->
+                        </div>
+                    </div>
+
+                    <!-- Highlight Banner -->
+                    <div class="win-banner" id="winBanner">
+                        <div class="win-icon">🏆</div>
+                        <div class="win-content">
+                            <h4 id="winTitle">ChangeEcho (Tri-Signal Fusion) Outperformed Baselines</h4>
+                            <p id="winDesc">ChangeEcho detects all real regressions with significantly fewer test executions.</p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>

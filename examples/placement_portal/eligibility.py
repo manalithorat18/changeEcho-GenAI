@@ -11,7 +11,7 @@ def is_eligible(student: Student, company: Company) -> bool:
     Baseline specification: student.cgpa >= company.min_cgpa
     Regression bug (mutation): student.cgpa > company.min_cgpa
     """
-    return student.cgpa > company.min_cgpa
+    return student.cgpa >= company.min_cgpa
 
 
 def calculate_eligibility_score(student: Student, company: Company) -> float:

@@ -42,8 +42,10 @@ class DependencyAnalyzer:
     def build_call_graph(self) -> None:
         """Parses all Python files under root_dir and extracts function definitions & calls."""
         for py_path in self.root_dir.rglob("*.py"):
-            # Skip hidden or cache folders
-            if any(p.startswith(".") or p == "__pycache__" for p in py_path.parts):
+            # Skip hidden, cache, and test folders (production graph only)
+            if any(p.startswith(".") or p == "__pycache__" or p == "tests" or p.startswith("test_") for p in py_path.parts):
+                continue
+            if py_path.name.startswith("test_"):
                 continue
             self._analyze_file(py_path)
 

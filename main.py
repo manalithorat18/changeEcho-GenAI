@@ -158,11 +158,18 @@ diff --git a/examples/placement_portal/eligibility.py b/examples/placement_porta
     print(f"         Summary: {llm_res.change_summary}")
     print(f"         Boundary Risk: {'CRITICAL BOUNDARY REGRESSION' if llm_res.is_boundary_regression else 'LOW'}")
 
+    # Map static dependency scores to each candidate test based on functions exercised
+    test_dep_scores = {}
+    for test in candidate_tests:
+        called_fns = tracer.matrix.test_traces.get(test, set())
+        max_dep = max([dep_res.dependency_scores.get(fn, 0.0) for fn in called_fns] or [0.0])
+        test_dep_scores[test] = round(max_dep, 3)
+
     # Step 5: Tri-Signal Fusion & Test Prioritization
     selector = TestSelector()
     selection_res = selector.fuse_and_select(
         candidate_tests=candidate_tests,
-        dep_scores=dep_res.dependency_scores,
+        dep_scores=test_dep_scores,
         trace_scores=trace_scores,
         llm_scores=llm_res.test_semantic_scores,
         strategy="CHANGEECHO_TRI_SIGNAL",
@@ -196,7 +203,7 @@ diff --git a/examples/placement_portal/eligibility.py b/examples/placement_porta
         evaluator = Evaluator(test_runner=test_runner, test_selector=selector)
         eval_report = evaluator.run_comparative_experiment(
             candidate_tests=candidate_tests,
-            dep_scores=dep_res.dependency_scores,
+            dep_scores=test_dep_scores,
             trace_scores=trace_scores,
             llm_scores=llm_res.test_semantic_scores,
             test_file_path=test_file_path,

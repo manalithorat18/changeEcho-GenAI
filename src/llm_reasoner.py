@@ -165,19 +165,21 @@ Respond ONLY with a valid JSON object with the following keys:
 
         for test in candidate_tests:
             lower = test.lower()
-            score = 0.1  # baseline default for existing tests
+            score = 0.20  # baseline default for existing tests
 
-            # High priority: exact boundary tests
+            # Highest priority: exact boundary conditions
             if "boundary" in lower:
                 score = 0.98 if is_boundary else 0.85
-            # High priority: direct eligibility / changed function tests
+            # High priority: affected business workflows (application submission, recruiter listing)
+            elif any(wf.lower() in lower for wf in affected_workflows) or "submit" in lower or "recruiter" in lower or "workflow" in lower:
+                score = 0.88
+            # Moderate priority: direct function execution without boundary specificity
             elif any(fn.lower() in lower for fn in modified_functions):
-                score = 0.85
-            # Medium-high priority: downstream workflow tests
-            elif any(wf.lower() in lower for wf in affected_workflows) or "workflow" in lower or "submit" in lower or "recruiter" in lower:
-                score = 0.75
-            elif "threshold" in lower or "eligible" in lower:
-                score = 0.65
+                score = 0.60
+            # Low risk: above or below threshold (safe from boundary mutations)
+            elif "above" in lower or "below" in lower or "threshold" in lower:
+                score = 0.35
+            # Irrelevant: profile, model representation, unrelated features
             elif "profile" in lower or "model" in lower or "unrelated" in lower:
                 score = 0.05
             

@@ -1,7 +1,7 @@
 """
 ChangeEcho: Interactive Streamlit Dashboard.
 Visualizes:
-1. Git Diff & Change Detection
+1. Input Management & Change Detection (Live Git Diff, Code Editor, Custom Patch)
 2. Tri-Signal Analysis (Dependency Graph, Execution Traces, GenAI Reasoning)
 3. Prioritized Minimal Test Suite & Real-Time Pytest Execution
 4. Comparative Benchmark (Baseline A vs Baseline B vs ChangeEcho)
@@ -27,7 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from src.change_analyzer import ChangeAnalyzer
-from src.config import DEFAULT_CONFIG
+from src.config import DEFAULT_CONFIG, ChangeEchoConfig
 from src.dependency_analyzer import DependencyAnalyzer
 from src.evaluator import Evaluator
 from src.llm_reasoner import LLMReasoner
@@ -44,6 +44,13 @@ def get_current_code() -> str:
         return f.read()
 
 
+def save_code_to_disk(new_code: str):
+    with open(ELIGIBILITY_FILE, "w", encoding="utf-8") as f:
+        f.write(new_code)
+    st.session_state.pop("exec_summary", None)
+    st.session_state.pop("eval_report", None)
+
+
 def apply_mutation():
     code = get_current_code()
     if "return student.cgpa >= company.min_cgpa" in code:
@@ -51,12 +58,8 @@ def apply_mutation():
             "return student.cgpa >= company.min_cgpa",
             "return student.cgpa > company.min_cgpa"
         )
-        with open(ELIGIBILITY_FILE, "w", encoding="utf-8") as f:
-            f.write(code)
-        # Clear cached execution results to force re-run on new code
-        st.session_state.pop("exec_summary", None)
-        st.session_state.pop("eval_report", None)
-        st.sidebar.success("Applied Mutation: '>= ' -> '>' (Bug introduced)")
+        save_code_to_disk(code)
+        st.sidebar.success("Applied Mutation: '>=' -> '>' in eligibility.py")
 
 
 def revert_mutation():
@@ -66,11 +69,8 @@ def revert_mutation():
             "return student.cgpa > company.min_cgpa",
             "return student.cgpa >= company.min_cgpa"
         )
-        with open(ELIGIBILITY_FILE, "w", encoding="utf-8") as f:
-            f.write(code)
-        st.session_state.pop("exec_summary", None)
-        st.session_state.pop("eval_report", None)
-        st.sidebar.info("Reverted back to baseline: '>=' (Clean)")
+        save_code_to_disk(code)
+        st.sidebar.info("Reverted back to baseline: '>=' in eligibility.py")
 
 
 def discover_tests_and_traces():
@@ -95,7 +95,7 @@ def discover_tests_and_traces():
     return test_funcs, tracer
 
 
-# Custom CSS for polished dark-mode aesthetic
+# Custom styling
 st.markdown("""
 <style>
     .main-header {
@@ -106,17 +106,12 @@ st.markdown("""
         margin-bottom: 24px;
         box-shadow: 0 4px 20px rgba(79, 70, 229, 0.25);
     }
-    .metric-card {
+    .input-box {
         background: #1e293b;
         border: 1px solid #334155;
         border-radius: 10px;
         padding: 16px;
-        text-align: center;
-    }
-    .metric-value {
-        font-size: 2rem;
-        font-weight: 700;
-        color: #38bdf8;
+        margin-bottom: 20px;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -132,51 +127,83 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # Sidebar Controls
-st.sidebar.header("⚙️ Experiment Controls")
+st.sidebar.header("📥 Input & Controls")
 current_code = get_current_code()
 is_mutated = "return student.cgpa > company.min_cgpa" in current_code
 
 st.sidebar.markdown(f"**Current State:** {'🔴 MUTATED (`>` Buggy)' if is_mutated else '🟢 BASELINE (`>=` Clean)'}")
 
-col_s1, col_s2 = st.sidebar.columns(2)
-with col_s1:
-    if st.button("Apply Mutation", use_container_width=True):
-        apply_mutation()
-        st.rerun()
-with col_s2:
-    if st.button("Revert Code", use_container_width=True):
-        revert_mutation()
-        st.rerun()
+input_mode = st.sidebar.radio(
+    "Select Input Method:",
+    options=["1. Preset Canonical Scenarios", "2. Interactive Live Code Editor", "3. Paste Custom Git Diff"],
+    index=0
+)
+
+if input_mode == "1. Preset Canonical Scenarios":
+    col_s1, col_s2 = st.sidebar.columns(2)
+    with col_s1:
+        if st.button("Apply Mutation", use_container_width=True):
+            apply_mutation()
+            st.rerun()
+    with col_s2:
+        if st.button("Revert Code", use_container_width=True):
+            revert_mutation()
+            st.rerun()
 
 st.sidebar.divider()
+st.sidebar.subheader("⚖️ Tri-Signal Weights")
+w_dep = st.sidebar.slider("Dependency Weight (w_dep)", 0.0, 1.0, 0.30, 0.05)
+w_trace = st.sidebar.slider("Trace Weight (w_trace)", 0.0, 1.0, 0.35, 0.05)
+w_llm = st.sidebar.slider("LLM Semantic Weight (w_llm)", 0.0, 1.0, 0.35, 0.05)
 budget_limit = st.sidebar.slider("Test Execution Budget", min_value=1, max_value=9, value=3)
 
-# Tab Navigation
-tab1, tab2, tab3, tab4 = st.tabs([
+# Tab Navigation (Removed Viva tab as requested)
+tab1, tab2, tab3 = st.tabs([
     "🔍 Tri-Signal Analysis",
     "🧪 Prioritized Regression Suite",
-    "📈 Comparative Evaluation",
-    "💡 Viva & Concept Guide"
+    "📈 Comparative Evaluation"
 ])
 
-# Execute pipeline logic
-candidate_tests, tracer = discover_tests_and_traces()
+# Process Input based on selected method
 change_analyzer = ChangeAnalyzer(repo_root=str(REPO_ROOT))
-raw_diff = change_analyzer.get_git_diff(path_filter="examples/placement_portal")
+raw_diff = ""
 
-if not raw_diff.strip():
-    if is_mutated:
-        raw_diff = """
-diff --git a/examples/placement_portal/eligibility.py b/examples/placement_portal/eligibility.py
+if input_mode == "1. Preset Canonical Scenarios":
+    raw_diff = change_analyzer.get_git_diff(path_filter="examples/placement_portal")
+    if not raw_diff.strip():
+        if is_mutated:
+            raw_diff = """diff --git a/examples/placement_portal/eligibility.py b/examples/placement_portal/eligibility.py
 --- a/examples/placement_portal/eligibility.py
 +++ b/examples/placement_portal/eligibility.py
 @@ -12,1 +12,1 @@
 -    return student.cgpa >= company.min_cgpa
-+    return student.cgpa > company.min_cgpa
-"""
-    else:
-        raw_diff = "No uncommitted changes detected. Codebase matches clean baseline."
++    return student.cgpa > company.min_cgpa"""
+        else:
+            raw_diff = "No uncommitted changes detected. Codebase matches clean baseline."
 
+elif input_mode == "2. Interactive Live Code Editor":
+    st.info("✍️ **Live Code Editor:** Modify the code below and click 'Save & Analyze' to run ChangeEcho on your custom modification.")
+    edited_code = st.text_area("File: `examples/placement_portal/eligibility.py`", value=current_code, height=180)
+    if st.button("💾 Save & Analyze Code"):
+        save_code_to_disk(edited_code)
+        st.success("Changes saved to disk! Re-analyzing...")
+        st.rerun()
+    raw_diff = change_analyzer.get_git_diff(path_filter="examples/placement_portal")
+    if not raw_diff.strip():
+        raw_diff = "No changes detected between working copy and baseline commit."
+
+elif input_mode == "3. Paste Custom Git Diff":
+    st.info("📋 **Paste Custom Git Diff:** Paste any unified Git diff patch below to analyze its change impact.")
+    custom_diff_default = """diff --git a/examples/placement_portal/eligibility.py b/examples/placement_portal/eligibility.py
+--- a/examples/placement_portal/eligibility.py
++++ b/examples/placement_portal/eligibility.py
+@@ -12,1 +12,1 @@
+-    return student.cgpa >= company.min_cgpa
++    return student.cgpa > company.min_cgpa"""
+    raw_diff = st.text_area("Git Diff Input (unified diff format):", value=custom_diff_default, height=160)
+
+# Pipeline Execution
+candidate_tests, tracer = discover_tests_and_traces()
 change_res = change_analyzer.parse_diff(raw_diff)
 modified_func_names = [f.function_name for f in change_res.modified_functions] or ["is_eligible"]
 
@@ -191,8 +218,8 @@ for test in candidate_tests:
     test_dep_scores[test] = round(max_dep, 3)
 
 trace_scores = tracer.compute_trace_scores(modified_func_names, dep_res.affected_functions)
-
 affected_callers = [f for f, d in dep_res.affected_functions.items() if d > 0]
+
 reasoner = LLMReasoner()
 llm_res = reasoner.reason_about_change(
     diff_text=raw_diff,
@@ -201,7 +228,13 @@ llm_res = reasoner.reason_about_change(
     candidate_tests=candidate_tests
 )
 
-selector = TestSelector()
+custom_config = ChangeEchoConfig(
+    weight_dependency=w_dep,
+    weight_trace=w_trace,
+    weight_llm=w_llm,
+    max_test_suite_size=budget_limit
+)
+selector = TestSelector(config=custom_config)
 selection_res = selector.fuse_and_select(
     candidate_tests=candidate_tests,
     dep_scores=test_dep_scores,
@@ -222,7 +255,7 @@ if "exec_summary" not in st.session_state:
 exec_summary = st.session_state["exec_summary"]
 
 with tab1:
-    st.subheader("1. Code Change Detection (Git Diff)")
+    st.subheader("1. Active Code Change (Git Diff Input)")
     st.code(raw_diff, language="diff")
 
     st.divider()
@@ -367,19 +400,3 @@ with tab3:
         f"🏆 **Winner: {eval_report.winner_approach}** achieved "
         f"**+{eval_report.efficiency_gain_over_baseline_a_pct}% higher efficiency** over Baseline A!"
     )
-
-with tab4:
-    st.subheader("💡 Viva & Presentation Quick Reference")
-    st.markdown("""
-### 1. What is ChangeEcho?
-ChangeEcho is a GenAI-powered change impact analysis and regression test selection platform that identifies the hidden ripple effects of code changes and selects a minimal, prioritized regression test suite.
-
-### 2. The 3 Signals Combined:
-1. **Dependency Graph (Static):** Shows which functions and workflows are connected in the call graph.
-2. **Execution Traces (Dynamic):** Shows which tests and paths actually executed at runtime.
-3. **GenAI Reasoning (Semantic):** Interprets what the change *means* (e.g. boundary operator changed from `>=` to `>`) to target subtle behavioral regressions.
-
-### 3. Key Evaluation Metric:
-$$\\text{Detection Efficiency} = \\frac{\\text{Distinct Regressions Detected}}{\\text{Tests Executed}}$$
-ChangeEcho detects more real bugs with fewer test executions, saving CI/CD computing time and budget.
-""")

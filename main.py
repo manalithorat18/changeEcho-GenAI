@@ -107,20 +107,26 @@ def run_pipeline(args):
         setup_demo_mutation(revert=True)
         return
 
-    # Step 1: Detect Code Change (Git Diff)
+    # Step 1: Detect Code Change (Git Diff or Custom User Input)
     change_analyzer = ChangeAnalyzer(repo_root=str(REPO_ROOT))
-    raw_diff = change_analyzer.get_git_diff(path_filter="examples/placement_portal")
+    if getattr(args, "diff_text", None):
+        raw_diff = args.diff_text
+        print("[INPUT] Loaded custom inline diff from --diff-text.")
+    elif getattr(args, "diff_file", None) and os.path.exists(args.diff_file):
+        with open(args.diff_file, "r", encoding="utf-8") as f:
+            raw_diff = f.read()
+        print(f"[INPUT] Loaded custom patch file from: {args.diff_file}")
+    else:
+        raw_diff = change_analyzer.get_git_diff(path_filter="examples/placement_portal")
 
     if not raw_diff or not raw_diff.strip():
         # Fallback synthetic diff for demonstration if git diff is clean
-        raw_diff = """
-diff --git a/examples/placement_portal/eligibility.py b/examples/placement_portal/eligibility.py
+        raw_diff = """diff --git a/examples/placement_portal/eligibility.py b/examples/placement_portal/eligibility.py
 --- a/examples/placement_portal/eligibility.py
 +++ b/examples/placement_portal/eligibility.py
 @@ -12,1 +12,1 @@
 -    return student.cgpa >= company.min_cgpa
-+    return student.cgpa > company.min_cgpa
-"""
++    return student.cgpa > company.min_cgpa"""
         print("[NOTICE] No uncommitted git diff found. Utilizing reference boundary mutation diff.")
 
     change_res = change_analyzer.parse_diff(raw_diff)
@@ -222,6 +228,8 @@ def main():
     parser.add_argument("--revert", action="store_true", help="Revert eligibility.py to original baseline (>=)")
     parser.add_argument("--evaluate", action="store_true", help="Run comparative benchmark evaluation against Baselines A & B")
     parser.add_argument("--budget", type=int, default=None, help="Maximum number of tests to select and run")
+    parser.add_argument("--diff-file", type=str, default=None, help="Path to a unified .diff or .patch file to analyze")
+    parser.add_argument("--diff-text", type=str, default=None, help="Inline unified diff string to analyze")
 
     args = parser.parse_args()
     run_pipeline(args)

@@ -53,7 +53,10 @@ def apply_mutation():
         )
         with open(ELIGIBILITY_FILE, "w", encoding="utf-8") as f:
             f.write(code)
-        st.sidebar.success("Applied Mutation: '>=' -> '>' in eligibility.py")
+        # Clear cached execution results to force re-run on new code
+        st.session_state.pop("exec_summary", None)
+        st.session_state.pop("eval_report", None)
+        st.sidebar.success("Applied Mutation: '>= ' -> '>' (Bug introduced)")
 
 
 def revert_mutation():
@@ -65,7 +68,9 @@ def revert_mutation():
         )
         with open(ELIGIBILITY_FILE, "w", encoding="utf-8") as f:
             f.write(code)
-        st.sidebar.info("Reverted back to baseline: '>=' in eligibility.py")
+        st.session_state.pop("exec_summary", None)
+        st.session_state.pop("eval_report", None)
+        st.sidebar.info("Reverted back to baseline: '>=' (Clean)")
 
 
 def discover_tests_and_traces():
@@ -113,20 +118,6 @@ st.markdown("""
         font-weight: 700;
         color: #38bdf8;
     }
-    .badge-reg {
-        background-color: #ef4444;
-        color: white;
-        padding: 4px 8px;
-        border-radius: 6px;
-        font-weight: bold;
-    }
-    .badge-pass {
-        background-color: #10b981;
-        color: white;
-        padding: 4px 8px;
-        border-radius: 6px;
-        font-weight: bold;
-    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -159,8 +150,6 @@ with col_s2:
 
 st.sidebar.divider()
 budget_limit = st.sidebar.slider("Test Execution Budget", min_value=1, max_value=9, value=3)
-run_analysis_btn = st.sidebar.button("🚀 Run ChangeEcho Pipeline", type="primary", use_container_width=True)
-run_benchmark_btn = st.sidebar.button("📊 Run Comparative Benchmark", use_container_width=True)
 
 # Tab Navigation
 tab1, tab2, tab3, tab4 = st.tabs([
@@ -222,6 +211,16 @@ selection_res = selector.fuse_and_select(
     budget_limit=budget_limit
 )
 
+runner = TestRunner(repo_root=str(REPO_ROOT))
+test_file_path = "examples/placement_portal/tests/test_placement.py"
+test_names_to_run = [t.test_name for t in selection_res.selected_tests]
+
+# Cache test execution so tab switches don't re-run pytest unnecessarily
+if "exec_summary" not in st.session_state:
+    st.session_state["exec_summary"] = runner.run_selected_tests(test_names_to_run, test_file_path)
+
+exec_summary = st.session_state["exec_summary"]
+
 with tab1:
     st.subheader("1. Code Change Detection (Git Diff)")
     st.code(raw_diff, language="diff")
@@ -262,14 +261,16 @@ with tab1:
             st.markdown(f"- {h}")
 
 with tab2:
-    st.subheader("🧪 Prioritized Minimal Regression Test Suite")
+    col_t2_head, col_t2_btn = st.columns([3, 1])
+    with col_t2_head:
+        st.subheader("🧪 Prioritized Minimal Regression Test Suite")
+    with col_t2_btn:
+        if st.button("🔄 Re-Execute Tests", use_container_width=True):
+            st.session_state["exec_summary"] = runner.run_selected_tests(test_names_to_run, test_file_path)
+            st.rerun()
+
     st.write(f"Selected **{len(selection_res.selected_tests)}** highest-value tests out of **{len(candidate_tests)}** candidates (Budget: {budget_limit}).")
 
-    runner = TestRunner(repo_root=str(REPO_ROOT))
-    test_file_path = "examples/placement_portal/tests/test_placement.py"
-    test_names_to_run = [t.test_name for t in selection_res.selected_tests]
-
-    exec_summary = runner.run_selected_tests(test_names_to_run, test_file_path)
     result_lookup = {r.test_name: r for r in exec_summary.results}
 
     table_rows = []
@@ -307,19 +308,38 @@ with tab2:
                 st.code(reg.error_message, language="text")
 
 with tab3:
-    st.subheader("📊 Comparative Benchmark: ChangeEcho vs Baselines")
+    col_t3_head, col_t3_btn = st.columns([3, 1])
+    with col_t3_head:
+        st.subheader("📊 Comparative Benchmark: ChangeEcho vs Baselines")
+    with col_t3_btn:
+        if st.button("🔄 Re-Run Benchmark", use_container_width=True):
+            evaluator = Evaluator(test_runner=runner, test_selector=selector)
+            st.session_state["eval_report"] = evaluator.run_comparative_experiment(
+                candidate_tests=candidate_tests,
+                dep_scores=test_dep_scores,
+                trace_scores=trace_scores,
+                llm_scores=llm_res.test_semantic_scores,
+                test_file_path=test_file_path,
+                total_known_regressions=3,
+                budget_limit=budget_limit
+            )
+            st.rerun()
+
     st.write("Comparing **Baseline A (Dependency-Only)**, **Baseline B (LLM-Only)**, and **ChangeEcho (Tri-Signal Fusion)**.")
 
-    evaluator = Evaluator(test_runner=runner, test_selector=selector)
-    eval_report = evaluator.run_comparative_experiment(
-        candidate_tests=candidate_tests,
-        dep_scores=test_dep_scores,
-        trace_scores=trace_scores,
-        llm_scores=llm_res.test_semantic_scores,
-        test_file_path=test_file_path,
-        total_known_regressions=3,
-        budget_limit=budget_limit
-    )
+    if "eval_report" not in st.session_state:
+        evaluator = Evaluator(test_runner=runner, test_selector=selector)
+        st.session_state["eval_report"] = evaluator.run_comparative_experiment(
+            candidate_tests=candidate_tests,
+            dep_scores=test_dep_scores,
+            trace_scores=trace_scores,
+            llm_scores=llm_res.test_semantic_scores,
+            test_file_path=test_file_path,
+            total_known_regressions=3,
+            budget_limit=budget_limit
+        )
+
+    eval_report = st.session_state["eval_report"]
 
     bench_data = []
     for name, m in eval_report.approaches.items():
@@ -339,7 +359,7 @@ with tab3:
     st.subheader("Detection Efficiency Comparison (Regressions per Test Execution)")
     chart_df = pd.DataFrame({
         "Approach": [d["Approach"] for d in bench_data],
-        "Efficiency (Regressions / Test)": [d["DetectionEfficiency"] if "DetectionEfficiency" in d else d["Detection Efficiency"] for d in bench_data]
+        "Efficiency (Regressions / Test)": [d["Detection Efficiency"] for d in bench_data]
     }).set_index("Approach")
     st.bar_chart(chart_df)
 

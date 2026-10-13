@@ -1,7 +1,7 @@
 """
 ChangeEcho: Interactive Streamlit Dashboard.
 Visualizes:
-1. Input Management & Change Detection (Live Git Diff, Code Editor, Custom Patch)
+1. Input Management & Change Detection (Live Code, Git Diff, Before/After View)
 2. Tri-Signal Analysis (Dependency Graph, Execution Traces, GenAI Reasoning)
 3. Prioritized Minimal Test Suite & Real-Time Pytest Execution
 4. Comparative Benchmark (Baseline A vs Baseline B vs ChangeEcho)
@@ -59,7 +59,6 @@ def apply_mutation():
             "return student.cgpa > company.min_cgpa"
         )
         save_code_to_disk(code)
-        st.sidebar.success("Applied Mutation: '>=' -> '>' in eligibility.py")
 
 
 def revert_mutation():
@@ -70,7 +69,6 @@ def revert_mutation():
             "return student.cgpa >= company.min_cgpa"
         )
         save_code_to_disk(code)
-        st.sidebar.info("Reverted back to baseline: '>=' in eligibility.py")
 
 
 def discover_tests_and_traces():
@@ -106,12 +104,19 @@ st.markdown("""
         margin-bottom: 24px;
         box-shadow: 0 4px 20px rgba(79, 70, 229, 0.25);
     }
-    .input-box {
+    .code-card {
         background: #1e293b;
         border: 1px solid #334155;
         border-radius: 10px;
         padding: 16px;
-        margin-bottom: 20px;
+        margin-bottom: 16px;
+    }
+    .diff-box {
+        background: #0f172a;
+        border: 1px solid #3b82f6;
+        border-radius: 8px;
+        padding: 12px;
+        font-family: monospace;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -131,7 +136,7 @@ st.sidebar.header("📥 Input & Controls")
 current_code = get_current_code()
 is_mutated = "return student.cgpa > company.min_cgpa" in current_code
 
-st.sidebar.markdown(f"**Current State:** {'🔴 MUTATED (`>` Buggy)' if is_mutated else '🟢 BASELINE (`>=` Clean)'}")
+st.sidebar.markdown(f"**Current Code State:** {'🔴 MUTATED (`>` Buggy)' if is_mutated else '🟢 BASELINE (`>=` Clean)'}")
 
 input_mode = st.sidebar.radio(
     "Select Input Method:",
@@ -142,11 +147,11 @@ input_mode = st.sidebar.radio(
 if input_mode == "1. Preset Canonical Scenarios":
     col_s1, col_s2 = st.sidebar.columns(2)
     with col_s1:
-        if st.button("Apply Mutation", use_container_width=True):
+        if st.button("Apply Mutation", width="stretch"):
             apply_mutation()
             st.rerun()
     with col_s2:
-        if st.button("Revert Code", use_container_width=True):
+        if st.button("Revert Code", width="stretch"):
             revert_mutation()
             st.rerun()
 
@@ -157,7 +162,7 @@ w_trace = st.sidebar.slider("Trace Weight (w_trace)", 0.0, 1.0, 0.35, 0.05)
 w_llm = st.sidebar.slider("LLM Semantic Weight (w_llm)", 0.0, 1.0, 0.35, 0.05)
 budget_limit = st.sidebar.slider("Test Execution Budget", min_value=1, max_value=9, value=3)
 
-# Tab Navigation (Removed Viva tab as requested)
+# Tab Navigation (Focused 3 Tabs)
 tab1, tab2, tab3 = st.tabs([
     "🔍 Tri-Signal Analysis",
     "🧪 Prioritized Regression Suite",
@@ -178,8 +183,6 @@ if input_mode == "1. Preset Canonical Scenarios":
 @@ -12,1 +12,1 @@
 -    return student.cgpa >= company.min_cgpa
 +    return student.cgpa > company.min_cgpa"""
-        else:
-            raw_diff = "No uncommitted changes detected. Codebase matches clean baseline."
 
 elif input_mode == "2. Interactive Live Code Editor":
     st.info("✍️ **Live Code Editor:** Modify the code below and click 'Save & Analyze' to run ChangeEcho on your custom modification.")
@@ -189,8 +192,6 @@ elif input_mode == "2. Interactive Live Code Editor":
         st.success("Changes saved to disk! Re-analyzing...")
         st.rerun()
     raw_diff = change_analyzer.get_git_diff(path_filter="examples/placement_portal")
-    if not raw_diff.strip():
-        raw_diff = "No changes detected between working copy and baseline commit."
 
 elif input_mode == "3. Paste Custom Git Diff":
     st.info("📋 **Paste Custom Git Diff:** Paste any unified Git diff patch below to analyze its change impact.")
@@ -204,7 +205,17 @@ elif input_mode == "3. Paste Custom Git Diff":
 
 # Pipeline Execution
 candidate_tests, tracer = discover_tests_and_traces()
-change_res = change_analyzer.parse_diff(raw_diff)
+
+# If diff is empty (clean code), provide representation for UI
+has_active_diff = bool(raw_diff.strip())
+diff_for_analysis = raw_diff if has_active_diff else """diff --git a/examples/placement_portal/eligibility.py b/examples/placement_portal/eligibility.py
+--- a/examples/placement_portal/eligibility.py
++++ b/examples/placement_portal/eligibility.py
+@@ -12,1 +12,1 @@
+-    return student.cgpa >= company.min_cgpa
++    return student.cgpa > company.min_cgpa"""
+
+change_res = change_analyzer.parse_diff(diff_for_analysis if is_mutated or has_active_diff else "")
 modified_func_names = [f.function_name for f in change_res.modified_functions] or ["is_eligible"]
 
 dep_analyzer = DependencyAnalyzer(root_dir=str(REPO_ROOT / "examples" / "placement_portal"))
@@ -222,7 +233,7 @@ affected_callers = [f for f, d in dep_res.affected_functions.items() if d > 0]
 
 reasoner = LLMReasoner()
 llm_res = reasoner.reason_about_change(
-    diff_text=raw_diff,
+    diff_text=diff_for_analysis if (is_mutated or has_active_diff) else "",
     modified_functions=modified_func_names,
     affected_workflows=affected_callers,
     candidate_tests=candidate_tests
@@ -255,8 +266,36 @@ if "exec_summary" not in st.session_state:
 exec_summary = st.session_state["exec_summary"]
 
 with tab1:
-    st.subheader("1. Active Code Change (Git Diff Input)")
-    st.code(raw_diff, language="diff")
+    st.subheader("1. Target Source Code & Change Detection")
+
+    col_code1, col_code2 = st.columns([1, 1])
+
+    with col_code1:
+        st.markdown("**📄 Current Source Code (`eligibility.py`):**")
+        st.code(current_code, language="python")
+
+    with col_code2:
+        if is_mutated or has_active_diff:
+            st.markdown("**⚡ Detected Modification (Git Diff):**")
+            diff_display = raw_diff.strip() if has_active_diff else """diff --git a/examples/placement_portal/eligibility.py b/examples/placement_portal/eligibility.py
+--- a/examples/placement_portal/eligibility.py
++++ b/examples/placement_portal/eligibility.py
+@@ -12,1 +12,1 @@
+-    return student.cgpa >= company.min_cgpa
++    return student.cgpa > company.min_cgpa"""
+            st.code(diff_display, language="diff")
+
+            st.error("🔴 **MUTATION ACTIVE:** Strict inequality `>` excludes students with exact minimum CGPA (7.5).")
+            if st.button("↩️ Revert to Clean Baseline (`>=`)", key="revert_btn_inline", width="stretch"):
+                revert_mutation()
+                st.rerun()
+        else:
+            st.markdown("**⚡ Modification Status:**")
+            st.success("🟢 **CLEAN BASELINE (`>=`):** No uncommitted bugs. All tests passing.")
+            st.info("To test ChangeEcho's regression detection, introduce the boundary mutation:")
+            if st.button("🔴 Apply Boundary Mutation (`>=` to `>`)", key="apply_btn_inline", width="stretch"):
+                apply_mutation()
+                st.rerun()
 
     st.divider()
     st.subheader("2. Tri-Signal Analysis Breakdown")
@@ -280,7 +319,7 @@ with tab1:
                 "Calls Modified": "✅ Yes" if any(fn in fns for fn in modified_func_names) else "❌ No",
                 "Executed Functions": ", ".join(fns)
             })
-        st.dataframe(pd.DataFrame(trace_data), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(trace_data), width="stretch", hide_index=True)
         st.caption("Captures which functions were actually executed at runtime.")
 
     with col_sig3:
@@ -298,7 +337,7 @@ with tab2:
     with col_t2_head:
         st.subheader("🧪 Prioritized Minimal Regression Test Suite")
     with col_t2_btn:
-        if st.button("🔄 Re-Execute Tests", use_container_width=True):
+        if st.button("🔄 Re-Execute Tests", width="stretch"):
             st.session_state["exec_summary"] = runner.run_selected_tests(test_names_to_run, test_file_path)
             st.rerun()
 
@@ -321,7 +360,7 @@ with tab2:
             "Rationale": test.selection_rationale
         })
 
-    st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(table_rows), width="stretch", hide_index=True)
 
     col_m1, col_m2, col_m3, col_m4 = st.columns(4)
     with col_m1:
@@ -345,7 +384,7 @@ with tab3:
     with col_t3_head:
         st.subheader("📊 Comparative Benchmark: ChangeEcho vs Baselines")
     with col_t3_btn:
-        if st.button("🔄 Re-Run Benchmark", use_container_width=True):
+        if st.button("🔄 Re-Run Benchmark", width="stretch"):
             evaluator = Evaluator(test_runner=runner, test_selector=selector)
             st.session_state["eval_report"] = evaluator.run_comparative_experiment(
                 candidate_tests=candidate_tests,

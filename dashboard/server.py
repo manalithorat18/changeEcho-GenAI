@@ -10,17 +10,27 @@ import os
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Any
+from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from dashboard.auth import (
+    SESSION_COOKIE_NAME,
+    AccountAlreadyExists,
+    authenticate,
+    get_user_for_session,
+    register,
+    revoke_session,
+)
+from dashboard.project_api import router as project_router
 
 # Ensure repository root is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from src.agents import ChangeEchoSupervisor
 from src.change_analyzer import ChangeAnalyzer
 from src.config import DEFAULT_CONFIG, ChangeEchoConfig
 from src.dependency_analyzer import DependencyAnalyzer
@@ -34,14 +44,103 @@ ELIGIBILITY_FILE = REPO_ROOT / "examples" / "placement_portal" / "eligibility.py
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
 app = FastAPI(title="ChangeEcho API", version="1.0.0")
+app.include_router(project_router)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+class AuthRequest(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(min_length=8, max_length=128)
+    remember: bool = False
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(min_length=1, max_length=128)
+    remember: bool = False
+
+
+def _set_session_cookie(response, token: str, lifetime: int, request: Request) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=lifetime,
+        httponly=True,
+        secure=request.url.scheme == "https",
+        samesite="lax",
+        path="/",
+    )
+
+
+@app.middleware("http")
+async def require_authenticated_session(request: Request, call_next):
+    path = request.url.path
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin")
+        expected_origin = str(request.base_url).rstrip("/")
+        if origin and origin.rstrip("/") != expected_origin:
+            return JSONResponse({"detail": "Cross-origin requests are not allowed."}, status_code=403)
+
+    public_paths = {
+        "/login",
+        "/api/auth/signup",
+        "/api/auth/login",
+        "/api/auth/me",
+    }
+    should_resolve_session = (
+        path not in {"/login", "/api/auth/signup", "/api/auth/login"}
+        and not path.startswith("/static/")
+    )
+    user = get_user_for_session(request.cookies.get(SESSION_COOKIE_NAME)) if should_resolve_session else None
+    request.state.user = user
+    if path not in public_paths and not path.startswith("/static/") and user is None:
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "Sign in to access this resource."}, status_code=401)
+        next_path = f"{request.url.path}?{request.url.query}" if request.url.query else request.url.path
+        return RedirectResponse(f"/login?next={quote(next_path, safe='')}", status_code=303)
+    return await call_next(request)
+
+
+@app.post("/api/auth/signup")
+def signup(request: AuthRequest, http_request: Request):
+    try:
+        user, token, lifetime = register(request.email, request.password, request.remember)
+    except AccountAlreadyExists as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    response = JSONResponse({"user": user})
+    _set_session_cookie(response, token, lifetime, http_request)
+    return response
+
+
+@app.post("/api/auth/login")
+def login(request: LoginRequest, http_request: Request):
+    try:
+        authenticated = authenticate(request.email, request.password, request.remember)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if authenticated is None:
+        raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+    user, token, lifetime = authenticated
+    response = JSONResponse({"user": user})
+    _set_session_cookie(response, token, lifetime, http_request)
+    return response
+
+
+@app.get("/api/auth/me")
+def current_user(request: Request):
+    user = request.state.user
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sign in to access this resource.")
+    return {"user": user}
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request):
+    revoke_session(request.cookies.get(SESSION_COOKIE_NAME))
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/", httponly=True, samesite="lax")
+    return response
 
 
 def get_current_code() -> str:
@@ -98,6 +197,7 @@ class EvaluateRequest(BaseModel):
     w_dep: float = 0.30
     w_trace: float = 0.35
     w_llm: float = 0.35
+    known_regression_tests: List[str] = Field(default_factory=list, max_length=100)
 
 
 @app.get("/api/status")
@@ -169,6 +269,10 @@ def run_analysis(req: AnalyzeRequest):
 @@ -12,1 +12,1 @@
 -    return student.cgpa >= company.min_cgpa
 +    return student.cgpa > company.min_cgpa"""
+
+    # Multi-Agent Orchestration (Supervisor + Change Understanding Agent)
+    supervisor = ChangeEchoSupervisor()
+    agent_state, supervisor_summary = supervisor.analyze_change(diff_text=raw_diff, project_root=str(REPO_ROOT))
 
     # 1. Change Analysis
     change_analyzer = ChangeAnalyzer(repo_root=str(REPO_ROOT))
@@ -262,7 +366,8 @@ def run_analysis(req: AnalyzeRequest):
             "total_candidates": len(candidate_tests),
             "selected_count": len(selection_res.selected_tests),
             "budget": req.budget
-        }
+        },
+        "multi_agent_analysis": supervisor_summary.to_dict()
     }
 
 
@@ -345,13 +450,19 @@ def run_evaluation(req: EvaluateRequest):
     evaluator = Evaluator(test_runner=runner, test_selector=selector)
 
     test_file_path = "examples/placement_portal/tests/test_placement.py"
+    unknown_regressions = set(req.known_regression_tests).difference(candidate_tests)
+    if unknown_regressions:
+        raise HTTPException(
+            status_code=422,
+            detail="Unknown regression test names: " + ", ".join(sorted(unknown_regressions)[:10]),
+        )
     report = evaluator.run_comparative_experiment(
         candidate_tests=candidate_tests,
         dep_scores=test_dep_scores,
         trace_scores=trace_scores,
         llm_scores=llm_res.test_semantic_scores,
         test_file_path=test_file_path,
-        total_known_regressions=3,
+        known_regression_tests=set(req.known_regression_tests),
         budget_limit=req.budget
     )
 
@@ -360,6 +471,7 @@ def run_evaluation(req: EvaluateRequest):
         approaches_list.append({
             "name": name,
             "tests_executed": m.tests_executed,
+            "observed_failure_count": m.observed_failure_count,
             "regressions_detected": m.regressions_detected,
             "detection_rate_pct": m.detection_rate_pct,
             "detection_efficiency": m.detection_efficiency,
@@ -369,6 +481,7 @@ def run_evaluation(req: EvaluateRequest):
 
     return {
         "winner": report.winner_approach,
+        "ground_truth_available": report.ground_truth_available,
         "efficiency_gain_over_a_pct": report.efficiency_gain_over_baseline_a_pct,
         "efficiency_gain_over_b_pct": report.efficiency_gain_over_baseline_b_pct,
         "approaches": approaches_list
@@ -382,10 +495,26 @@ if WEB_DIR.exists():
 
 @app.get("/")
 def serve_index():
-    index_file = WEB_DIR / "index.html"
+    index_file = WEB_DIR / "intake.html"
     if index_file.exists():
         return FileResponse(index_file)
     return {"message": "ChangeEcho API Running. Build frontend in dashboard/web/."}
+
+
+@app.get("/login")
+def serve_login():
+    login_file = WEB_DIR / "login.html"
+    if login_file.exists():
+        return FileResponse(login_file)
+    raise HTTPException(status_code=404, detail="The login page is unavailable.")
+
+
+@app.get("/report")
+def serve_report():
+    report_file = WEB_DIR / "report.html"
+    if report_file.exists():
+        return FileResponse(report_file)
+    raise HTTPException(status_code=404, detail="The analysis report page is unavailable.")
 
 
 if __name__ == "__main__":

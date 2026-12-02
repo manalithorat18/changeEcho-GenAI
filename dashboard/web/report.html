@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#edf2ef">
+    <title>ChangeEcho | Analysis report</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/intake.css?v=12">
+</head>
+<body>
+    <div class="app-shell">
+        <header class="topbar">
+            <a class="brand" href="/" aria-label="ChangeEcho home">
+                <span class="brand-mark" aria-hidden="true">CE</span>
+                <span class="brand-name">ChangeEcho</span>
+            </a>
+            <div class="topbar-meta"><span class="local-dot"></span> Local analysis workspace <span id="accountEmail" class="account-email" hidden></span><button id="logoutButton" class="quiet-button account-logout" type="button" hidden>Sign out</button></div>
+        </header>
+
+        <main>
+            <section id="report" class="report" aria-live="polite">
+                <div class="report-heading">
+                    <div>
+                        <p class="step-label">ANALYSIS REPORT</p>
+                        <h2 id="reportProject">Loading analysis...</h2>
+                        <p id="reportSource" class="report-source"></p>
+                    </div>
+                    <div class="report-actions">
+                        <span id="analysisBadge" class="status-badge">LOADING</span>
+                        <label class="budget-control" for="testBudget">Test budget
+                            <select id="testBudget" name="budget">
+                                <option value="3">3 tests</option>
+                                <option value="5" selected>5 tests</option>
+                                <option value="10">10 tests</option>
+                                <option value="20">20 tests</option>
+                            </select>
+                        </label>
+                        <a class="quiet-button back-button" href="/">Back to input</a>
+                        <button id="newAnalysisButton" type="button" class="quiet-button">New analysis</button>
+                    </div>
+                </div>
+
+                <div class="metric-strip" aria-label="Analysis coverage summary">
+                    <div class="metric"><span>Changed files</span><strong id="changedCount">0</strong></div>
+                    <div class="metric"><span>Affected workflows</span><strong id="workflowCount">0</strong></div>
+                    <div class="metric"><span>Existing tests</span><strong id="testCount">0</strong></div>
+                    <div class="metric"><span>Traced tests</span><strong id="traceCount">0</strong></div>
+                </div>
+
+                <div class="report-workspace">
+                    <aside class="report-sidebar">
+                        <p class="sidebar-label">ANALYSIS TASKS</p>
+                        <nav class="report-navigation" role="tablist" aria-label="Analysis tasks" aria-orientation="vertical">
+                            <button id="impactTab" class="report-tab" type="button" role="tab" aria-selected="false" aria-controls="impactPanel" tabindex="-1">Impact</button>
+                            <button id="testsTab" class="report-tab active" type="button" role="tab" aria-selected="true" aria-controls="testsPanel" tabindex="0">Test selection</button>
+                            <button id="reviewTab" class="report-tab" type="button" role="tab" aria-selected="false" aria-controls="reviewPanel" tabindex="-1">AI review</button>
+                            <button id="syncTab" class="report-tab" type="button" role="tab" aria-selected="false" aria-controls="syncPanel" tabindex="-1">Sync guide</button>
+                            <button id="risksTab" class="report-tab" type="button" role="tab" aria-selected="false" aria-controls="risksPanel" tabindex="-1">Limitations</button>
+                            <button id="diffTab" class="report-tab" type="button" role="tab" aria-selected="false" aria-controls="diffPanel" tabindex="-1">Analyzed diff</button>
+                        </nav>
+                    </aside>
+
+                    <div class="report-content">
+                        <section id="impactPanel" class="report-tab-panel" role="tabpanel" aria-labelledby="impactTab" tabindex="0" hidden>
+                            <section class="report-section workflow-section">
+                                <div class="section-heading"><div><p class="step-label">IMPACT</p><h3>Change impact map</h3></div><span id="functionCount" class="section-meta"></span></div>
+                                <p class="section-intro">Follow the arrows from the changed function to its callers. End nodes are potential workflows to test.</p>
+                                <div class="impact-legend" aria-label="Impact map legend">
+                                    <span class="legend-modified">Changed function</span>
+                                    <span class="legend-affected">Affected function</span>
+                                    <span class="legend-workflow">Potential workflow</span>
+                                </div>
+                                <div id="impactMap" class="impact-map"></div>
+                            </section>
+                            <section class="report-section workflow-section">
+                                <div class="section-heading"><div><p class="step-label">CALLERS</p><h3>Affected functions</h3></div></div>
+                                <div id="workflowList" class="name-list"></div>
+                            </section>
+                            <section class="report-section risks-section">
+                                <div class="section-heading"><div><p class="step-label">RISK EXPLANATION</p><h3>What could break and what to test</h3></div></div>
+                                <div id="riskList" class="risk-list"></div>
+                            </section>
+                        </section>
+                        <section id="testsPanel" class="report-tab-panel" role="tabpanel" aria-labelledby="testsTab" tabindex="0">
+                            <section class="report-section tests-section">
+                                <div class="section-heading"><div><p class="step-label">TEST SELECTION</p><h3>Prioritized regression tests</h3></div><span id="selectionMeta" class="section-meta"></span></div>
+                                <div id="testList" class="test-list"></div>
+                                <div class="execution-row">
+                                    <button id="runTestsButton" type="button" class="secondary-button" disabled>Run selected tests</button>
+                                    <button id="compareTestsButton" type="button" class="quiet-button" disabled>Compare baseline vs modified</button>
+                                    <button id="benchmarkSelectionButton" type="button" class="quiet-button" disabled title="Runs common tests on both versions and modified-only tests on the changed project">Benchmark selectors</button>
+                                    <button id="collectCoverageButton" type="button" class="quiet-button" disabled title="Runs the whole suite once in the sandbox and records which lines each test executes">Collect coverage</button>
+                                    <span id="sandboxNote" class="small-note"></span>
+                                </div>
+                                <div id="executionResult" class="execution-result hidden" role="status" aria-live="polite"></div>
+                                <div id="comparisonResult" class="execution-result hidden" role="status" aria-live="polite"></div>
+                                <div id="selectionBenchmarkResult" class="execution-result hidden" role="status" aria-live="polite"></div>
+                                <button id="refreshAnalysisButton" class="text-button hidden" type="button">Refresh ranking with collected evidence</button>
+                            </section>
+                            <section class="report-section proposal-section">
+                                <div class="section-heading"><div><p class="step-label">TEST GAPS</p><h3>Proposed regression tests</h3></div><span id="proposalMeta" class="section-meta"></span></div>
+                                <p class="section-intro">Proposals are drafts, not observed failures. Review and approve a proposal before it can run in the isolated sandbox.</p>
+                                <div id="testProposals" class="proposal-list"></div>
+                                <div class="execution-row">
+                                    <button id="runApprovedProposalsButton" type="button" class="secondary-button" disabled>Run approved proposals</button>
+                                    <button id="compareApprovedProposalsButton" type="button" class="quiet-button" disabled>Compare approved proposals against baseline</button>
+                                    <span id="proposalNote" class="small-note"></span>
+                                </div>
+                                <div id="proposalExecutionResult" class="execution-result hidden" role="status" aria-live="polite"></div>
+                                <div id="proposalComparisonResult" class="execution-result hidden" role="status" aria-live="polite"></div>
+                            </section>
+                            <section class="report-section release-risk-section">
+                                <div class="section-heading"><div><p class="step-label">RELEASE REVIEW</p><h3>Verification and release risk</h3></div><span id="releaseRiskStatus" class="section-meta"></span></div>
+                                <p id="releaseRiskSummary" class="section-intro"></p>
+                                <div id="releaseRiskRecommendation" class="review-impact"></div>
+                                <div id="verificationFindings" class="execution-test-list"></div>
+                                <div id="releaseRiskDetails" class="proposal-list"></div>
+                            </section>
+                        </section>
+                        <section id="reviewPanel" class="report-tab-panel" role="tabpanel" aria-labelledby="reviewTab" tabindex="0" hidden>
+                            <section class="report-section review-section">
+                                <div class="section-heading"><div><p class="step-label">AI REVIEW</p><h3>Review the behavioral change</h3></div><span id="reviewSource" class="source-label"></span></div>
+                                <div id="reviewFacts" class="review-facts"></div>
+                                <div class="review-impact">
+                                    <span class="content-label">Why this matters</span>
+                                    <p id="semanticSummary"></p>
+                                </div>
+                                <div class="scenario-heading">
+                                    <div><span class="content-label">Suggested test scenarios</span><p class="section-intro">Review and implement these drafts; they are not executable tests.</p></div>
+                                    <span class="draft-label">AI DRAFTS</span>
+                                </div>
+                                <ol id="scenarioList" class="scenario-list"></ol>
+                                <div id="reviewHypotheses" class="review-hypotheses"></div>
+                            </section>
+                        </section>
+                        <section id="syncPanel" class="report-tab-panel" role="tabpanel" aria-labelledby="syncTab" tabindex="0" hidden>
+                            <section class="report-section sync-section">
+                                <div class="section-heading"><div><p class="step-label">SYNC GUIDE</p><h3>Carry the change through the project</h3></div><span class="section-meta">BASELINE → UPDATED</span></div>
+                                <p id="comparisonSummary" class="sync-summary"></p>
+                                <div id="comparisonProjects" class="project-pair"></div>
+                                <div class="sync-file-grid">
+                                    <section><span class="content-label">Changed files</span><div id="changedFileList" class="file-chip-list"></div></section>
+                                    <section><span class="content-label">Likely impacted files</span><div id="affectedFileList" class="file-chip-list"></div></section>
+                                </div>
+                                <div class="sync-actions-panel">
+                                    <span class="content-label">Recommended next steps</span>
+                                    <ol id="comparisonList" class="sync-action-list"></ol>
+                                </div>
+                            </section>
+                        </section>
+                        <section id="risksPanel" class="report-tab-panel" role="tabpanel" aria-labelledby="risksTab" tabindex="0" hidden>
+                            <section class="report-section risks-section">
+                                <div class="section-heading"><div><p class="step-label">EVIDENCE & LIMITATIONS</p><h3>What this report can verify</h3></div><span id="limitationCount" class="section-meta"></span></div>
+                                <div id="coverageGrid" class="coverage-grid"></div>
+                                <div class="limitations-heading"><span class="content-label">Items needing your attention</span><p class="section-intro">These gaps affect how confidently to interpret the impact and test recommendations.</p></div>
+                                <ul id="warningList" class="warning-list"></ul>
+                            </section>
+                        </section>
+                        <section id="diffPanel" class="report-tab-panel" role="tabpanel" aria-labelledby="diffTab" tabindex="0" hidden>
+                            <details class="diff-details" open>
+                                <summary><span>Review the analyzed diff</span><span id="diffFileMeta" class="section-meta"></span></summary>
+                                <div id="diffSummary" class="diff-summary"></div>
+                                <div class="diff-legend"><span class="diff-added">Added</span><span class="diff-removed">Removed</span><span>Context</span></div>
+                                <div id="diffOutput" class="diff-output" aria-label="Analyzed unified diff"></div>
+                            </details>
+                        </section>
+                    </div>
+                </div>
+            </section>
+            <p id="reportMessage" class="form-message" role="status" aria-live="polite"></p>
+            <footer class="page-footer">Python static analysis · Uploaded projects are temporary · Test execution requires an isolated Docker image</footer>
+        </main>
+    </div>
+    <script src="/static/auth.js?v=1" defer></script>
+    <script src="/static/report.js?v=9" defer></script>
+</body>
+</html>

@@ -84,15 +84,23 @@ class TestSelector:
                 )
             )
 
-        # Sort descending by total score
-        scored_list.sort(key=lambda x: x.total_score, reverse=True)
+        # Use all available scores as tie-breakers so equal priorities are stable.
+        scored_list.sort(
+            key=lambda item: (
+                -item.total_score,
+                -item.score_llm,
+                -item.score_trace,
+                -item.score_dep,
+                item.test_name,
+            )
+        )
 
         for i, item in enumerate(scored_list, 1):
             item.rank = i
 
         # Strategy-specific threshold for minimal suite selection
         if strategy == "CHANGEECHO_TRI_SIGNAL":
-            cutoff = 0.72  # Multi-signal high confidence cutoff for minimal suite
+            cutoff = self.config.min_selection_score
         elif strategy == "BASELINE_A_DEP_ONLY":
             cutoff = 0.40  # Selects all structurally reachable callers/callees
         elif strategy == "BASELINE_B_LLM_ONLY":
@@ -146,3 +154,78 @@ class TestSelector:
             parts.append(f"LLM predicted score: {s_llm}")
 
         return "; ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Budget-aware re-ranking helpers
+# ---------------------------------------------------------------------------
+def default_group_key(test_name: str) -> str:
+    """Group parametrized variants of one test: ``a.py::T::test_x[1]`` -> ``a.py::T::test_x``."""
+    return test_name.split("[", 1)[0]
+
+
+def cost_adjust(
+    scores: Dict[str, float],
+    durations: Dict[str, float],
+    alpha: float = 0.5,
+) -> Dict[str, float]:
+    """Discount slow tests: ``score / (1 + duration / median_duration) ** alpha``.
+
+    ``alpha`` = 0 disables the adjustment; larger values favour fast tests more strongly.
+    Tests with unknown duration are treated as median-cost.
+    """
+    known = sorted(d for d in durations.values() if d and d > 0)
+    median = known[len(known) // 2] if known else 1.0
+    out: Dict[str, float] = {}
+    for name, score in scores.items():
+        d = durations.get(name) or median
+        out[name] = score / ((1.0 + d / median) ** alpha)
+    return out
+
+
+def diversity_rerank(
+    scores: Dict[str, float],
+    tie_keys: Optional[Dict[str, float]] = None,
+    penalty: float = 0.5,
+    group_key=default_group_key,
+    window: int = 200,
+) -> List[str]:
+    """Greedy re-ranking that spreads a small budget across *different* tests.
+
+    After a test is chosen, every remaining test in the same group (e.g. other
+    parametrizations of the same test function) has its score multiplied by
+    ``(1 - penalty)``. Only the top ``window`` tests are re-ranked; the rest keep
+    their order. A test with a high score is still preferred over a redundant one,
+    but a redundant copy no longer crowds out a distinct test with a similar score.
+    """
+    tie_keys = tie_keys or {}
+    order = sorted(scores, key=lambda t: (-scores[t], tie_keys.get(t, 0.0), t))
+    head, tail = order[:window], order[window:]
+    remaining = {t: scores[t] for t in head}
+    chosen_groups: Dict[str, int] = {}
+    result: List[str] = []
+    while remaining:
+        best = max(
+            remaining,
+            key=lambda t: (
+                remaining[t] * ((1.0 - penalty) ** chosen_groups.get(group_key(t), 0)),
+                -tie_keys.get(t, 0.0),
+            ),
+        )
+        result.append(best)
+        chosen_groups[group_key(best)] = chosen_groups.get(group_key(best), 0) + 1
+        del remaining[best]
+    return result + tail
+
+
+def prefix_within_time(ranking: List[str], durations: Dict[str, float], budget_seconds: float) -> List[str]:
+    """Longest ranked prefix whose summed duration fits ``budget_seconds`` (always at least one test)."""
+    out: List[str] = []
+    used = 0.0
+    for name in ranking:
+        d = durations.get(name, 0.0) or 0.0
+        if out and used + d > budget_seconds:
+            break
+        out.append(name)
+        used += d
+    return out

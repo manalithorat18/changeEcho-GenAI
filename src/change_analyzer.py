@@ -105,7 +105,7 @@ class ChangeAnalyzer:
                     files.append((current_file, current_hunks, "\n".join(current_lines)))
                 # Extract target file (b/path)
                 parts = line.split(" ")
-                current_file = parts[-1].lstrip("b/") if len(parts) >= 4 else ""
+                current_file = parts[-1].removeprefix("b/") if len(parts) >= 4 else ""
                 current_hunks = []
                 current_lines = [line]
             elif line.startswith("+++ b/"):

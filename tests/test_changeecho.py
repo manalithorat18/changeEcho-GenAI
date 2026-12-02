@@ -83,3 +83,28 @@ def test_tri_signal_fusion_prioritization():
     assert selected_names[0] == "test_exact_cgpa_boundary"
     # test_update_student_profile has near-zero scores and shouldn't be top
     assert selected_names[-1] != "test_exact_cgpa_boundary"
+
+
+def test_tri_signal_selection_keeps_high_relevance_tests_without_traces():
+    selector = TestSelector()
+    candidates = [
+        "test_exact_cgpa_boundary",
+        "test_application_submission",
+        "test_recruiter_listing",
+        "test_update_student_profile",
+    ]
+    semantic_scores = {
+        "test_exact_cgpa_boundary": 0.98,
+        "test_application_submission": 0.88,
+        "test_recruiter_listing": 0.88,
+        "test_update_student_profile": 0.05,
+    }
+
+    result = selector.fuse_and_select(candidates, {}, {}, semantic_scores, budget_limit=3)
+
+    assert [test.test_name for test in result.selected_tests] == [
+        "test_exact_cgpa_boundary",
+        "test_application_submission",
+        "test_recruiter_listing",
+    ]
+    assert [test.rank for test in result.selected_tests] == [1, 2, 3]

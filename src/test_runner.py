@@ -2,6 +2,7 @@
 Test Runner module: Programmatically executes selected tests via pytest,
 records pass/fail results, identifies regressions, and tracks execution time.
 """
+import os
 import subprocess
 import sys
 import time
@@ -35,11 +36,23 @@ class TestRunner:
 
     def __init__(self, repo_root: Optional[str] = None, python_executable: Optional[str] = None):
         self.repo_root = Path(repo_root) if repo_root else Path.cwd()
-        if python_executable:
-            self.python_exe = python_executable
-        else:
-            venv_py = self.repo_root / ".venv" / "Scripts" / "python.exe"
-            self.python_exe = str(venv_py) if venv_py.exists() else sys.executable
+        self.python_exe = python_executable or self._discover_python()
+
+    def _discover_python(self) -> str:
+        """Prefer the project's own virtualenv interpreter, but only one that can run on this OS.
+
+        (A ``.venv`` created on Windows contains ``Scripts/python.exe``, which cannot be
+        executed on Linux/macOS; blindly using it made every test run fail with ENOEXEC.)
+        """
+        candidates = (
+            [self.repo_root / ".venv" / "Scripts" / "python.exe"]
+            if os.name == "nt"
+            else [self.repo_root / ".venv" / "bin" / "python"]
+        )
+        for cand in candidates:
+            if cand.exists() and os.access(cand, os.X_OK):
+                return str(cand)
+        return sys.executable
 
     def run_selected_tests(self, test_names: List[str], test_file_path: str) -> ExecutionSummary:
         """

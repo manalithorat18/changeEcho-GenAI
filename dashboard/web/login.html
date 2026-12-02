@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#edf2ef">
+    <title>ChangeEcho | Sign in</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/intake.css?v=10">
+    <link rel="stylesheet" href="/static/login.css?v=4">
+</head>
+<body class="login-page">
+    <div class="app-shell login-shell">
+        <header class="topbar login-topbar">
+            <a class="brand" href="/" aria-label="ChangeEcho home">
+                <span class="brand-mark" aria-hidden="true">CE</span>
+                <span class="brand-name">ChangeEcho</span>
+            </a>
+            <span class="login-workspace-link">LOCAL ACCOUNT ACCESS</span>
+        </header>
+
+        <main class="login-main">
+            <section class="login-story" aria-labelledby="login-story-title">
+                <p class="eyebrow">CHANGE IMPACT / REGRESSION TESTING</p>
+                <h1 id="login-story-title">Ship changes with a clearer view.</h1>
+                <p class="login-story-copy">See how a code change travels through your application, understand what deserves a test, and act on evidence.</p>
+
+                <div class="login-visual" aria-label="A code change flows through application workflows into focused tests">
+                    <div class="visual-label">FROM CODE CHANGE TO CONFIDENCE</div>
+                    <div class="visual-flow">
+                        <div class="flow-step flow-step--changed">
+                            <span class="flow-step-index">01 / CHANGE</span>
+                            <code>is_eligible()</code>
+                            <span class="flow-step-note">Modified function</span>
+                        </div>
+                        <span class="flow-arrow" aria-hidden="true">→</span>
+                        <div class="flow-step flow-step--workflow">
+                            <span class="flow-step-index">02 / IMPACT</span>
+                            <code>submit_application()</code>
+                            <span class="flow-step-note">Affected workflow</span>
+                        </div>
+                        <span class="flow-arrow" aria-hidden="true">→</span>
+                        <div class="flow-step flow-step--test">
+                            <span class="flow-step-index">03 / VERIFY</span>
+                            <code>test_boundary()</code>
+                            <span class="flow-step-note">Prioritized test</span>
+                        </div>
+                    </div>
+                    <div class="visual-footnote"><span class="visual-dot"></span> Understand the ripple before you run the suite.</div>
+                </div>
+
+                <div class="login-value-points">
+                    <div><span aria-hidden="true">01</span><p><strong>Map the impact</strong> from changed code to user workflows.</p></div>
+                    <div><span aria-hidden="true">02</span><p><strong>Test what matters</strong> with a risk-ranked regression shortlist.</p></div>
+                </div>
+            </section>
+
+            <section class="login-card" aria-labelledby="login-title">
+                <div class="login-card-heading">
+                    <span class="login-card-mark" aria-hidden="true">CE</span>
+                    <p class="step-label">YOUR WORKSPACE</p>
+                    <h2 id="login-title">Welcome back</h2>
+                    <p>Sign in to continue to ChangeEcho.</p>
+                </div>
+
+                <div class="login-mode" role="tablist" aria-label="Account access">
+                    <button id="signInMode" class="login-mode-button active" type="button" role="tab" aria-selected="true">Sign in</button>
+                    <button id="signUpMode" class="login-mode-button" type="button" role="tab" aria-selected="false">Create account</button>
+                </div>
+                <form id="loginForm" class="login-form">
+                    <label class="text-field" for="loginEmail">
+                        <span class="field-title">Email address</span>
+                        <input id="loginEmail" name="email" type="email" autocomplete="username" placeholder="you@company.com" required>
+                    </label>
+                    <label class="text-field" for="loginPassword">
+                        <span class="field-title">Password</span>
+                        <span class="password-field">
+                            <input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
+                            <button id="togglePassword" class="password-toggle" type="button" aria-controls="loginPassword" aria-label="Show password">Show</button>
+                        </span>
+                    </label>
+                    <label id="confirmPasswordField" class="text-field" for="confirmPassword" hidden>
+                        <span class="field-title">Confirm password</span>
+                        <input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" placeholder="Enter the password again">
+                    </label>
+                    <div class="login-options">
+                        <label class="remember-control"><input type="checkbox" name="remember"> <span>Remember me</span></label>
+                        <span id="passwordHint" class="reset-note">At least 8 characters</span>
+                    </div>
+                    <button class="primary-button login-submit" type="submit">Sign in <span aria-hidden="true">→</span></button>
+                    <p id="loginMessage" class="login-message" role="status" aria-live="polite"></p>
+                </form>
+
+                <div class="login-notice">
+                    <span aria-hidden="true">i</span>
+                    <p>Accounts are stored by this ChangeEcho server. Use a unique password; password reset is not configured.</p>
+                </div>
+            </section>
+        </main>
+
+        <footer class="login-footer">
+            <span>ChangeEcho · Local analysis workspace</span>
+            <span>Python static analysis · Isolated test execution</span>
+        </footer>
+    </div>
+    <script src="/static/login.js?v=3" defer></script>
+</body>
+</html>

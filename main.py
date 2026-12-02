@@ -21,6 +21,7 @@ from typing import Dict, List, Set
 REPO_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from src.agents import ChangeEchoSupervisor
 from src.change_analyzer import ChangeAnalyzer
 from src.config import DEFAULT_CONFIG
 from src.dependency_analyzer import DependencyAnalyzer
@@ -129,23 +130,55 @@ def run_pipeline(args):
 +    return student.cgpa > company.min_cgpa"""
         print("[NOTICE] No uncommitted git diff found. Utilizing reference boundary mutation diff.")
 
+    # Step 1: Multi-Agent Change Understanding (Supervisor + Change Understanding Agent)
+    supervisor = ChangeEchoSupervisor()
+    agent_state, agent_summary = supervisor.analyze_change(diff_text=raw_diff, project_root=str(REPO_ROOT))
+    cu_data = agent_summary.change_understanding or {}
+
     change_res = change_analyzer.parse_diff(raw_diff)
     modified_func_names = [f.function_name for f in change_res.modified_functions]
     if not modified_func_names:
         modified_func_names = ["is_eligible"]
 
-    print(f"\n[Step 1] Detected modified function(s): {', '.join(modified_func_names)}")
+    print(f"\n[Step 1: Multi-Agent Change Understanding ({agent_summary.status})]")
+    print(f"         Modified Functions: {', '.join(modified_func_names)}")
+    print(f"         Intended Change   : {cu_data.get('intended_change', 'N/A')}")
+    print(f"         Unintended Risk   : [{cu_data.get('risk_level', 'LOW')}] {cu_data.get('unintended_risk', 'N/A')}")
+    print(f"         Evidence Items    : {agent_summary.evidence_count} logged in Evidence Ledger")
 
-    # Step 2: Build Static Dependency Graph
+    # Step 2: Multi-Agent Impact Investigation (Call Graph, Multi-Hop Callers, Workflows)
+    impact_data = agent_summary.impact_investigation or {}
+    direct_callers = impact_data.get("direct_callers", [])
+    indirect_callers = impact_data.get("indirect_callers", [])
+    workflows = [w["workflow_name"] for w in impact_data.get("workflow_impacts", [])]
+    discrepancies = impact_data.get("discrepancies", [])
+
     dep_analyzer = DependencyAnalyzer(root_dir=str(REPO_ROOT / "examples" / "placement_portal"))
     dep_analyzer.build_call_graph()
     dep_res = dep_analyzer.compute_impact(modified_func_names)
-
     affected_callers = [f for f, d in dep_res.affected_functions.items() if d > 0]
-    print(f"[Step 2] Static Dependency Graph: Found {len(dep_res.all_nodes)} nodes, {len(dep_res.call_edges)} edges.")
-    print(f"         Downstream blast radius: {', '.join(affected_callers) or 'None'}")
 
-    # Step 3: Dynamic Execution Tracing
+    print(f"\n[Step 2: Multi-Agent Impact Investigation]")
+    print(f"         Direct Callers   : {', '.join(direct_callers) or 'None'}")
+    print(f"         Indirect Callers : {', '.join(indirect_callers) or 'None'}")
+    print(f"         Impacted Workflows: {', '.join(workflows) or 'None'}")
+    if discrepancies:
+        for disc in discrepancies:
+            print(f"         [!] Discrepancy  : {disc.get('description', '')}")
+
+    # Step 3: Multi-Agent Test Gap & Generation Agent (Worker 3)
+    gap_data = agent_summary.test_gap or {}
+    gaps_list = gap_data.get("gaps", [])
+    proposed_tests = gap_data.get("proposed_tests", [])
+    print(f"\n[Step 3: Multi-Agent Test Gap & Generation Agent]")
+    print(f"         Test Gaps Found : {len(gaps_list)}")
+    for g in gaps_list[:2]:
+        print(f"         - [{g.get('severity')}] {g.get('kind')}: {g.get('description')}")
+    print(f"         Proposed Tests  : {len(proposed_tests)} targeted pytest scenario(s)")
+    for t in proposed_tests[:2]:
+        print(f"           * {t.get('test_name')} ({t.get('category')})")
+
+    # Step 4: Dynamic Execution Tracing
     candidate_tests, tracer = discover_tests_and_traces(
         test_module_path="examples/placement_portal/tests/test_placement.py"
     )
@@ -171,7 +204,7 @@ def run_pipeline(args):
         max_dep = max([dep_res.dependency_scores.get(fn, 0.0) for fn in called_fns] or [0.0])
         test_dep_scores[test] = round(max_dep, 3)
 
-    # Step 5: Tri-Signal Fusion & Test Prioritization
+    # Step 5: Multi-Agent Test Strategy & Tri-Signal Fusion
     selector = TestSelector()
     selection_res = selector.fuse_and_select(
         candidate_tests=candidate_tests,
@@ -181,7 +214,14 @@ def run_pipeline(args):
         strategy="CHANGEECHO_TRI_SIGNAL",
         budget_limit=args.budget
     )
-    print(f"[Step 5] Tri-Signal Fusion: Selected {len(selection_res.selected_tests)} of {len(candidate_tests)} candidate tests.")
+    strat_data = agent_summary.test_strategy or {}
+    budget_tradeoff = strat_data.get("budget_tradeoff") or {}
+    print(f"\n[Step 5: Multi-Agent Test Strategy Agent]")
+    print(f"         Budget Limit     : {budget_tradeoff.get('budget_limit', args.budget or 10)}")
+    print(f"         Coverage Status  : {budget_tradeoff.get('coverage_adequacy', 'OPTIMAL')}")
+    print(f"         Selected Tests   : {len(selection_res.selected_tests)} of {len(candidate_tests)}")
+    for item in (strat_data.get("test_plan") or [])[:3]:
+        print(f"         - [Rank #{item.get('rank')}] {item.get('test_name')} ({item.get('decision')})")
 
     # Step 6: Execute Prioritized Regression Tests
     test_runner = TestRunner(repo_root=str(REPO_ROOT))
@@ -213,7 +253,11 @@ def run_pipeline(args):
             trace_scores=trace_scores,
             llm_scores=llm_res.test_semantic_scores,
             test_file_path=test_file_path,
-            total_known_regressions=3,
+            known_regression_tests={
+                name.strip()
+                for name in args.known_regression_tests.split(",")
+                if name.strip()
+            },
             budget_limit=args.budget
         )
         evaluator.display_evaluation_table(eval_report)
@@ -228,6 +272,11 @@ def main():
     parser.add_argument("--revert", action="store_true", help="Revert eligibility.py to original baseline (>=)")
     parser.add_argument("--evaluate", action="store_true", help="Run comparative benchmark evaluation against Baselines A & B")
     parser.add_argument("--budget", type=int, default=None, help="Maximum number of tests to select and run")
+    parser.add_argument(
+        "--known-regression-tests",
+        default="",
+        help="Comma-separated test names known to fail only on the changed code; enables verified recall metrics",
+    )
     parser.add_argument("--diff-file", type=str, default=None, help="Path to a unified .diff or .patch file to analyze")
     parser.add_argument("--diff-text", type=str, default=None, help="Inline unified diff string to analyze")
 

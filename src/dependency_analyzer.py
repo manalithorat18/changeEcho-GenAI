@@ -43,7 +43,11 @@ class DependencyAnalyzer:
         """Parses all Python files under root_dir and extracts function definitions & calls."""
         for py_path in self.root_dir.rglob("*.py"):
             # Skip hidden, cache, and test folders (production graph only)
-            if any(p.startswith(".") or p == "__pycache__" or p == "tests" or p.startswith("test_") for p in py_path.parts):
+            # Judge only the path *relative to the project root*; absolute parent
+            # folders (e.g. /tmp/.cache or a checkout inside a "tests" directory)
+            # must not cause the whole project to be skipped.
+            rel_parts = py_path.relative_to(self.root_dir).parts
+            if any(p.startswith(".") or p == "__pycache__" or p == "tests" or p.startswith("test_") for p in rel_parts):
                 continue
             if py_path.name.startswith("test_"):
                 continue

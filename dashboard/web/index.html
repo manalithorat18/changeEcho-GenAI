@@ -329,7 +329,9 @@
                     <div class="card-header flex-between">
                         <div>
                             <h3 class="card-title">Empirical Benchmark: ChangeEcho vs. Baselines</h3>
-                            <p class="card-subtitle">Evaluates Detection Rate, Execution Cost, and Regressions Detected per Test Execution.</p>
+                            <p class="card-subtitle">Shows observed test failures; detection metrics require known regression test IDs.</p>
+                            <label for="knownRegressionTests">Known regression test names (comma-separated)</label>
+                            <input id="knownRegressionTests" type="text" placeholder="tests/test_rules.py::test_boundary">
                         </div>
                         <button id="btnRunBenchmark" class="btn btn-outline">🔄 Re-Run Benchmark</button>
                     </div>
@@ -341,21 +343,22 @@
                                 <tr>
                                     <th>Approach</th>
                                     <th class="text-center">Tests Executed</th>
-                                    <th class="text-center">Regressions Caught</th>
+                                    <th class="text-center">Observed Failures</th>
+                                    <th class="text-center">Known Regressions Caught</th>
                                     <th class="text-center">Detection Rate (%)</th>
                                     <th class="text-center">Efficiency (Regr / Test)</th>
                                     <th class="text-center">Time (s)</th>
                                 </tr>
                             </thead>
                             <tbody id="benchmarkBody">
-                                <tr><td colspan="6" class="text-center">Loading comparative benchmark...</td></tr>
+                                <tr><td colspan="7" class="text-center">Loading comparative benchmark...</td></tr>
                             </tbody>
                         </table>
                     </div>
 
                     <!-- Visual Comparison Bar Chart -->
                     <div class="chart-card">
-                        <h4>Detection Efficiency Comparison (Regressions per Test Execution)</h4>
+                        <h4>Verified Detection Efficiency (Regressions per Test Execution)</h4>
                         <div class="chart-bars" id="chartBarsContainer">
                             <!-- Injected by JS -->
                         </div>
@@ -365,8 +368,8 @@
                     <div class="win-banner" id="winBanner">
                         <div class="win-icon">🏆</div>
                         <div class="win-content">
-                            <h4 id="winTitle">ChangeEcho (Tri-Signal Fusion) Outperformed Baselines</h4>
-                            <p id="winDesc">ChangeEcho detects all real regressions with significantly fewer test executions.</p>
+                            <h4 id="winTitle">No verified winner yet</h4>
+                            <p id="winDesc">Provide known regression test IDs before comparing detection rates.</p>
                         </div>
                     </div>
                 </div>

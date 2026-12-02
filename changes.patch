@@ -1,0 +1,3449 @@
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/.gitignore ChangeEcho/.gitignore
+--- /tmp/orig/ChangeEcho/.gitignore	2026-10-13 07:57:14.000000000 +0000
++++ ChangeEcho/.gitignore	2026-10-25 16:20:31.894360891 +0000
+@@ -10,3 +10,6 @@
+ reports/
+ dist/
+ build/
++
++# local benchmark output
++out/
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/CHANGES.md ChangeEcho/CHANGES.md
+--- /tmp/orig/ChangeEcho/CHANGES.md	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/CHANGES.md	2026-10-25 16:21:03.486253224 +0000
+@@ -0,0 +1,65 @@
++# Changes in this version
++
++## New: mutation benchmark harness (`src/benchmark/`)
++- `mutator.py` - textual one-line mutations, seeded and kind-balanced sampling, real unified diffs.
++- `probe_plugin.py` / `runner.py` - pytest plugin recording outcomes, durations, executed functions and executed
++  line ranges (`trace=none|calls|lines`; mutant runs use `none` for speed).
++- `signals.py` - static dependency score, function-trace score, **changed-line coverage score**, lexical semantic
++  proxy (no test-name leakage), legacy name heuristic (kept only to measure leakage), optional Gemini adapter.
++- `strategies.py`, `metrics.py`, `report.py`, `cli.py` - 14 strategies incl. ablations, detect@k / precision@k /
++  APFD / runtime-budget metrics, bootstrap CIs, paired comparisons, markdown report. Commands: `build`, `rebaseline`, `evaluate`, `run`.
++- `benchmarks/results/{cachetools,boltons}/` - generated reports and raw per-mutant results.
++
++## Product code
++- `src/test_selector.py`: added `diversity_rerank`, `cost_adjust`, `prefix_within_time`, `default_group_key`
++  (opt-in helpers; benchmark shows no gain, so defaults are unchanged).
++
++## Bug fixes
++- `src/dependency_analyzer.py`: excluded-folder check used *absolute* path parts, so a project located under any
++  folder named `tests` or starting with `.` analyzed zero files. Now judged relative to the project root.
++- `src/test_runner.py`: hard-coded `.venv/Scripts/python.exe` (Windows only), which made every test run fail with
++  "Exec format error" on Linux/macOS when a Windows venv was present (this was the one failing test, not Docker).
++  Now uses the venv interpreter only if it exists and is executable on this OS.
++- `src/change_analyzer.py`: `lstrip("b/")` stripped characters, not a prefix (`boltons/x.py` -> `oltons/x.py`) when a
++  diff had no `+++` header. Now `removeprefix`.
++
++## Dashboard: line-level coverage (new in this iteration)
++- `src/coverage_signal.py` (new): `changed_lines_from_diff(diff, side="old"|"new")` and `line_scores(...)`, shared by the
++  dashboard and the benchmark. Replacements, pure insertions and deletions are anchored correctly; coverage recorded on
++  the baseline tree uses old-side numbers, on the modified tree new-side numbers.
++- `src/sandbox_pytest_plugin.py`: also records executed line ranges for non-test source files (`lines` in the payload;
++  `traces` format unchanged). Workspace root configurable via `CHANGEECHO_WORKSPACE`.
++- `dashboard/project_api.py`:
++  - `analyze_project` scores tests by changed-line coverage when available (adds `coverage_signal` to the report and a
++    warning when traces cover only part of the suite); falls back to function-level traces otherwise.
++  - The sandbox result line is now captured separately from the truncated display output - previously a large result
++    (>~6 KB) was cut and **all traces were silently lost**.
++  - Traces/lines from successive runs are merged (they used to be replaced, so running a subset discarded earlier data).
++  - Container-supplied coverage is validated (`_clean_line_payload`).
++  - New `POST /api/project/collect-coverage` (login + ownership enforced). Runs the suite in batches of 100 tests, each in
++    its own container, up to 1000 tests; stops cleanly (keeping what it collected) if the sandbox fails mid-way.
++- `dashboard/web/report.{html,js}`: "Collect coverage" button.
++- `src/project_intake.py`: `ProjectContext.lines`.
++- Tests: `tests/test_line_coverage.py` (13). Each new behavior was mutation-checked (disabling it makes a test fail).
++- **Not verified:** a real Docker sandbox run (no Docker here). The plugin was run for real in a subprocess and the
++  Docker call is covered with fakes, as in the existing tests.
++
++## Demo + local checking (latest iteration)
++- `examples/shop_demo/` (new): 4-module shop codebase with a 53-test suite for offline benchmark demos.
++- `scripts/run_demo_benchmark.py` (new): one command to run the benchmark on the demo and print the report path.
++- `RUN_LOCALLY.md` (new): step-by-step local verification guide. `benchmarks/results/shop_demo/` holds a sample run.
++- Batched coverage collection (see above), with tests for batching, caps, mid-way failure and pass-through of "unavailable".
++- Verified against a live `uvicorn` server: signup -> ZIP upload -> analysis -> report page -> collect-coverage (safe "unavailable").
++- Demo-project results are illustrative (the project and tests were written for the demo), not evidence of general performance.
++
++## Housekeeping
++- `requirements.txt` rewritten as UTF-8 direct dependencies (the old file was UTF-16 and omitted `fastapi`/`uvicorn`);
++  the original freeze is kept as `requirements-lock.txt`.
++- README: new benchmark section with scoped claims.
++- Tests: 46 -> 78 (`tests/test_benchmark.py`, `tests/test_line_coverage.py`); all pass, also in a fresh venv from `requirements.txt`.
++
++## Not done / next
++- Verify the dashboard coverage flow against a real Docker image.
++- Pre-collect *baseline* coverage automatically at intake (so the first ranking already has the line signal).
++- Run `--semantic gemini` to evaluate the GenAI claim; add more projects and real-bug datasets (BugsInPy).
++- Qualified-name call graph (dependency analyzer still keys functions by bare name).
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/README.md ChangeEcho/README.md
+--- /tmp/orig/ChangeEcho/README.md	2026-10-25 05:23:16.000000000 +0000
++++ ChangeEcho/README.md	2026-10-25 16:21:03.486005367 +0000
+@@ -84,6 +84,8 @@
+ 
+ ## 🚀 Quick Start Guide
+ 
++> New here? **`RUN_LOCALLY.md`** has a step-by-step checklist for trying the latest changes (tests, offline benchmark demo, dashboard).
++
+ ### 1. Setup Virtual Environment & Dependencies
+ ```powershell
+ # Create virtual environment
+@@ -137,3 +139,43 @@
+ | **ChangeEcho** (Tri-Signal Fusion) ⭐ | **3** | **3** | **100.0%** | **1.000** | **1.5s** |
+ 
+ > **Key Finding:** Under constrained test budgets, ChangeEcho achieves **+200% higher detection efficiency** over conventional dependency-based selection because it prioritizes tests targeting the precise semantic boundary mutation and affected workflows, rather than executing arbitrary passing tests that happen to be structurally adjacent.
++
++---
++
++## Mutation Benchmark (multi-project, ground-truth regressions)
++
++The comparison table above comes from one hand-seeded mutation in a toy project, so it cannot support general
++claims. `src/benchmark/` evaluates test selection on real projects instead:
++
++1. **Mutate** - single-token, single-line mutations (comparison boundary/negation, arithmetic, boolean logic, negation removal, constants), sampled round-robin across kinds with a fixed seed.
++2. **Ground truth** - run the *full* suite on the baseline and on every mutant; a regression is a test that passes on baseline and fails/errors on the mutant. Undetected mutants are excluded and counted.
++3. **Select** - every strategy ranks tests using only the diff and *baseline* traces/coverage: Random, Dependency-only, Function-trace-only, Line-coverage-only, Semantic-only, the legacy name-keyword "LLM-only", ChangeEcho v1 (function trace) and v2 (changed-line coverage), v2 + diversity / cost-aware variants, and leave-one-signal-out ablations.
++4. **Score** - detect@k, precision@k, APFD, first-failure rank, runtime-budget detection, 95% bootstrap CIs, paired differences, win/tie/loss.
++
++```
++python -m src.benchmark.cli run --project path/to/project --src package_dir --out out/myproj --max-mutants 100 --workers 2
++python -m src.benchmark.cli rebaseline --out out/myproj      # refresh coverage without re-running mutants
++python -m src.benchmark.cli evaluate --out out/myproj --budgets 1,3,5,10%,5%t --semantic lexical   # or gemini
++```
++
++Results for `cachetools` (98 killed mutants) and `boltons` (49) are in `benchmarks/results/<project>/report.md`.
++Summary (detect@3, share of mutants caught by the 3 top-ranked tests): Random 0.11/0.03, Dependency-only 0.19/0.63,
++Line-coverage-only 0.77/0.95, **ChangeEcho v2 0.86/0.98**, ChangeEcho v1 0.55/0.87 (cachetools/boltons).
++
++What the data supports - and what it does not:
++- Changed-line coverage is the dominant signal. Fusion adds a small gain over it (significant for detect@3 on cachetools, not on boltons); the semantic signal mainly breaks ties among tests that cover the changed line.
++- The dependency signal contributes nothing measurable (removing it changes nothing).
++- Diversity re-ranking and cost-aware scoring did not help and are **not** enabled by default.
++- The default semantic signal is an offline lexical proxy, **not an LLM**; run `--semantic gemini` (needs `GEMINI_API_KEY`) to test the GenAI claim. The legacy name-keyword heuristic is included only to show its benchmark leakage.
++- Mutants are synthetic and only two projects were run. Mutants execute project code on the host; use a container for untrusted projects.
++
++### Line-level coverage in the dashboard
++
++The sandbox plugin (`src/sandbox_pytest_plugin.py`) now records, per test, the executed line ranges of project source files
++in addition to function names. After a coverage run, tests are ranked by whether they executed the *exact lines the diff
++touches* (`src/coverage_signal.py`), which the benchmark shows is the strongest single signal. In the report's Tests tab,
++**Collect coverage** runs the discovered suite once in the sandbox (`POST /api/project/collect-coverage`, batches of 100 tests, up to 1000),
++then **Refresh ranking with collected coverage** re-scores. Coverage from the modified tree is matched to new-side diff
++line numbers; baseline coverage would use old-side numbers (`changed_lines_from_diff(diff, side=...)`). Traces and
++coverage from separate runs are now merged instead of overwritten. Without coverage the ranking falls back to the
++previous function-level behaviour.
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/RUN_LOCALLY.md ChangeEcho/RUN_LOCALLY.md
+--- /tmp/orig/ChangeEcho/RUN_LOCALLY.md	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/RUN_LOCALLY.md	2026-10-25 16:22:08.266366620 +0000
+@@ -0,0 +1,82 @@
++# Run and check these changes locally
++
++Everything below works offline. **Docker is optional** - only needed for the "run tests in the sandbox" features.
++
++## 1. Set up (Windows PowerShell)
++
++```powershell
++cd ChangeEcho
++python -m venv .venv
++.venv\Scripts\activate
++pip install -r requirements.txt
++```
++macOS / Linux: `source .venv/bin/activate` instead of the activate line.
++(The `.venv` that was inside your original zip was removed on purpose: a Windows venv can't be reused elsewhere.
++If you still have your old one, it works too.)
++
++## 2. Run the tests - expect everything green
++
++```powershell
++python -m pytest tests examples -q
++```
++Expected: **all tests pass** (145 at the time of writing, including the 53 tests of the demo project). New test files: `tests/test_benchmark.py`, `tests/test_line_coverage.py`.
++
++## 3. See the benchmark work (about 15 seconds)
++
++```powershell
++python scripts/run_demo_benchmark.py
++```
++This mutates the bundled `examples/shop_demo` project (53 tests), runs its suite on every mutant to learn which tests
++*really* catch each bug, and compares test-selection strategies. Open `out\shop_demo\report.md`.
++What to look for:
++- the **ChangeEcho v2** row versus **Random**, **Dependency-only**, **Line-coverage-only**, **Semantic-only**;
++- the **ChangeEcho vs each baseline** table (`*` = confidence interval excludes zero);
++- the **mutation kind** table and the **Caveats** at the bottom.
++
++Pre-generated reports from real open-source libraries are in `benchmarks/results/` (`cachetools`, `boltons`, `shop_demo`).
++
++Run it on your own project:
++```powershell
++python -m src.benchmark.cli run --project C:\path\to\project --src package_dir --out out\mine --max-mutants 100 --workers 2
++```
++(`--python` must point at an interpreter that has the project's own test dependencies installed. Mutants execute project
++code on your machine - use a container for code you don't trust.)
++
++## 4. Try the dashboard (no Docker needed for analysis)
++
++```powershell
++python -m dashboard.server
++```
++Open http://127.0.0.1:8000, **Create account**, then upload `ChangeEcho_Modified.zip` as the project and
++`ChangeEcho_Baseline.zip` as the baseline. You should see the changed function (`is_eligible`), the ranked tests,
++and a warning that no execution traces exist yet. The report page has a new **Collect coverage** button; without Docker it
++is disabled / answers that the sandbox is unavailable - by design, uploaded code is never run on the host.
++
++### Optional: the full line-coverage flow with Docker
++```powershell
++docker build -t changeecho-pytest changeecho-test-image
++$env:CHANGEECHO_SANDBOX_IMAGE = "changeecho-pytest:latest"
++python -m dashboard.server
++```
++In the report: **Collect coverage** (runs the suite in batches of 100 tests, up to 1000) -> **Refresh ranking with collected
++coverage**. The ranking now rewards tests that executed the exact changed lines, and `coverage_signal.mode` in the
++report becomes `line`. This end-to-end Docker path is the one part I could not run myself - tell me if it misbehaves.
++
++## 5. Where the changes are
++
++| What | Where |
++|---|---|
++| Full change log | `CHANGES.md` |
++| Every line changed vs your original zip | `changes.patch` |
++| Benchmark harness | `src/benchmark/` |
++| Line-level coverage logic (shared) | `src/coverage_signal.py` |
++| Sandbox plugin that records lines | `src/sandbox_pytest_plugin.py` |
++| Dashboard API / UI changes | `dashboard/project_api.py`, `dashboard/web/report.{html,js}` |
++| Bug fixes | `src/dependency_analyzer.py`, `src/test_runner.py`, `src/change_analyzer.py` |
++| Demo project | `examples/shop_demo/` |
++
++## 6. Troubleshooting
++- `python` not found on Windows: use `py -3` instead.
++- Benchmark prints `fewer than 5 passing baseline tests`: the project's own suite must pass before mutating it.
++- Port 8000 busy: `python -m uvicorn dashboard.server:app --port 8010`.
++- Original CLI demo still works: `python main.py --mutate --evaluate --budget 3`, then `python main.py --revert`.
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/benchmarks/results/boltons/report.md ChangeEcho/benchmarks/results/boltons/report.md
+--- /tmp/orig/ChangeEcho/benchmarks/results/boltons/report.md	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/benchmarks/results/boltons/report.md	2026-10-25 11:38:51.233359903 +0000
+@@ -0,0 +1,95 @@
++# ChangeEcho benchmark report
++
++- Project: `/tmp/proj/boltons-26.2.0`  |  seed 1  |  semantic signal: **lexical-proxy**
++- Test pool: 519 baseline-passing tests (of 519); full-suite runtime 1.97s
++- Mutants: **49 killed** (used for ranking), 50 survived (equivalent or untested - excluded), 0 timed out, 1 invalid
++- Failing tests per killed mutant: median 2, max 45
++- Ground truth = tests that pass on baseline and fail/error on the mutant (full suite run). Selection uses only baseline traces + the diff, never mutant results.
++
++## Detection rate at a fixed test budget (mean, 95% bootstrap CI)
++
++`detect@k` = share of mutants whose regression is caught by at least one of the top-k ranked tests.
++
++| Strategy | detect@1 (k=1) | detect@3 (k=3) | detect@5 (k=5) | detect@10% (k=52) | detect@5%t (mean k shown) | detect@10%t (mean k shown) | APFD | median first-fail rank |
++|---|---|---|---|---|---|---|---|---|
++| Random | 0.01 [0.00, 0.02] | 0.03 [0.01, 0.04] | 0.03 [0.01, 0.05] | 0.30 [0.22, 0.38] | 0.28 [0.21, 0.35] (k̄=58) | 0.33 [0.27, 0.41] (k̄=81) | 0.693 [0.643, 0.742] | 129.8 |
++| Dependency-only (static) | 0.41 [0.30, 0.52] | 0.63 [0.50, 0.76] | 0.67 [0.55, 0.80] | 0.80 [0.69, 0.90] | 0.77 [0.66, 0.86] (k̄=55) | 0.80 [0.70, 0.89] (k̄=80) | 0.923 [0.878, 0.963] | 2.9 |
++| Function-trace-only | 0.48 [0.38, 0.58] | 0.73 [0.62, 0.83] | 0.81 [0.71, 0.91] | 0.92 [0.84, 0.98] | 0.89 [0.81, 0.95] (k̄=55) | 0.90 [0.83, 0.96] (k̄=76) | 0.966 [0.935, 0.990] | 1.7 |
++| Line-coverage-only | 0.74 [0.65, 0.83] | 0.95 [0.90, 0.99] | 0.98 [0.95, 1.00] | 1.00 [1.00, 1.00] | 0.97 [0.93, 1.00] (k̄=55) | 0.97 [0.93, 1.00] (k̄=77) | 0.998 [0.997, 0.999] | 1.1 |
++| Semantic-only (lexical proxy) | 0.43 [0.29, 0.57] | 0.66 [0.53, 0.78] | 0.78 [0.65, 0.88] | 0.94 [0.88, 1.00] | 0.88 [0.78, 0.96] (k̄=35) | 0.90 [0.82, 0.98] (k̄=48) | 0.972 [0.938, 0.992] | 2.0 |
++| LLM-only (legacy name heuristic) | 0.07 [0.01, 0.14] | 0.32 [0.20, 0.44] | 0.33 [0.21, 0.46] | 0.55 [0.44, 0.66] | 0.59 [0.47, 0.70] (k̄=74) | 0.63 [0.52, 0.74] (k̄=101) | 0.808 [0.749, 0.865] | 52.4 |
++| ChangeEcho v1 (function trace, 0.30/0.35/0.35) | 0.57 [0.44, 0.70] | 0.87 [0.77, 0.95] | 0.92 [0.84, 0.98] | 0.98 [0.94, 1.00] | 0.98 [0.94, 1.00] (k̄=39) | 0.98 [0.94, 1.00] (k̄=53) | 0.993 [0.986, 0.997] | 1.0 |
++| **ChangeEcho v2 (line coverage, 0.30/0.35/0.35)** | 0.77 [0.65, 0.88] | 0.98 [0.94, 1.00] | 1.00 [1.00, 1.00] | 1.00 [1.00, 1.00] | 1.00 [1.00, 1.00] (k̄=39) | 1.00 [1.00, 1.00] (k̄=53) | 0.998 [0.998, 0.999] | 1.0 |
++| ChangeEcho v2 + cost-aware | 0.73 [0.61, 0.86] | 0.90 [0.80, 0.98] | 0.94 [0.86, 1.00] | 0.98 [0.94, 1.00] | 0.98 [0.94, 1.00] (k̄=156) | 0.98 [0.94, 1.00] (k̄=214) | 0.993 [0.985, 0.998] | 1.0 |
++| ChangeEcho v2 + diversity | 0.77 [0.65, 0.88] | 0.99 [0.98, 1.00] | 0.99 [0.98, 1.00] | 1.00 [1.00, 1.00] | 1.00 [1.00, 1.00] (k̄=35) | 1.00 [1.00, 1.00] (k̄=50) | 0.998 [0.998, 0.999] | 1.0 |
++| ChangeEcho v2 + diversity + cost-aware | 0.73 [0.61, 0.86] | 0.92 [0.84, 0.98] | 0.94 [0.86, 1.00] | 0.98 [0.94, 1.00] | 0.98 [0.94, 1.00] (k̄=153) | 0.98 [0.94, 1.00] (k̄=214) | 0.994 [0.985, 0.998] | 1.0 |
++| v2 minus dependency | 0.74 [0.62, 0.86] | 0.98 [0.93, 1.00] | 1.00 [1.00, 1.00] | 1.00 [1.00, 1.00] | 1.00 [1.00, 1.00] (k̄=38) | 1.00 [1.00, 1.00] (k̄=51) | 0.998 [0.998, 0.999] | 1.0 |
++| v2 minus line coverage | 0.54 [0.41, 0.68] | 0.79 [0.66, 0.90] | 0.88 [0.78, 0.96] | 0.96 [0.90, 1.00] | 0.92 [0.84, 0.98] (k̄=39) | 0.95 [0.88, 1.00] (k̄=53) | 0.988 [0.980, 0.995] | 1.0 |
++| v2 minus semantic | 0.74 [0.64, 0.83] | 0.96 [0.91, 1.00] | 0.98 [0.95, 1.00] | 1.00 [1.00, 1.00] | 0.98 [0.96, 1.00] (k̄=57) | 0.98 [0.96, 1.00] (k̄=76) | 0.998 [0.997, 0.999] | 1.0 |
++
++## Regressions found per test executed (precision@k)
++
++| Strategy | @1 | @3 | @5 | @10% |
++|---|---|---|---|---|
++| Random | 0.010 | 0.009 | 0.007 | 0.009 |
++| Dependency-only (static) | 0.408 | 0.341 | 0.281 | 0.066 |
++| Function-trace-only | 0.476 | 0.407 | 0.347 | 0.081 |
++| Line-coverage-only | 0.743 | 0.591 | 0.487 | 0.091 |
++| Semantic-only (lexical proxy) | 0.429 | 0.356 | 0.288 | 0.057 |
++| LLM-only (legacy name heuristic) | 0.067 | 0.151 | 0.143 | 0.025 |
++| ChangeEcho v1 (function trace, 0.30/0.35/0.35) | 0.571 | 0.503 | 0.428 | 0.084 |
++| ChangeEcho v2 (line coverage, 0.30/0.35/0.35) | 0.767 | 0.630 | 0.498 | 0.090 |
++| ChangeEcho v2 + cost-aware | 0.735 | 0.585 | 0.465 | 0.088 |
++| ChangeEcho v2 + diversity | 0.767 | 0.627 | 0.488 | 0.079 |
++| ChangeEcho v2 + diversity + cost-aware | 0.735 | 0.585 | 0.457 | 0.078 |
++| v2 minus dependency | 0.739 | 0.622 | 0.493 | 0.091 |
++| v2 minus line coverage | 0.545 | 0.450 | 0.373 | 0.073 |
++| v2 minus semantic | 0.741 | 0.596 | 0.496 | 0.091 |
++
++## ChangeEcho vs each baseline (paired over the same 49 mutants)
++
++Positive difference = ChangeEcho better. W/T/L counted on detect@3.
++
++| Baseline | ΔAPFD [95% CI] | Δdetect@3 [95% CI] | W/T/L |
++|---|---|---|---|
++| Random | +0.305 [+0.256, +0.355] * | +0.953 [+0.904, +0.984] * | 48/1/0 |
++| Dependency-only (static) | +0.075 [+0.035, +0.120] * | +0.349 [+0.227, +0.471] * | 23/26/0 |
++| Function-trace-only | +0.032 [+0.009, +0.063] * | +0.251 [+0.145, +0.357] * | 21/27/1 |
++| Line-coverage-only | +0.000 [-0.000, +0.001] | +0.033 [-0.002, +0.076] | 6/42/1 |
++| Semantic-only (lexical proxy) | +0.027 [+0.006, +0.061] * | +0.320 [+0.198, +0.453] * | 17/32/0 |
++| LLM-only (legacy name heuristic) | +0.190 [+0.134, +0.249] * | +0.663 [+0.533, +0.784] * | 34/15/0 |
++| ChangeEcho v1 (function trace, 0.30/0.35/0.35) | +0.006 [+0.001, +0.012] * | +0.112 [+0.037, +0.208] * | 7/42/0 |
++| ChangeEcho v2 + cost-aware | +0.005 [+0.000, +0.014] * | +0.082 [+0.020, +0.163] * | 4/45/0 |
++| ChangeEcho v2 + diversity | +0.000 [-0.000, +0.000] | -0.012 [-0.061, +0.024] | 1/47/1 |
++| ChangeEcho v2 + diversity + cost-aware | +0.005 [-0.000, +0.013] | +0.061 [-0.020, +0.143] | 4/44/1 |
++| v2 minus dependency | +0.000 [-0.000, +0.000] | +0.004 [+0.000, +0.012] | 1/48/0 |
++| v2 minus line coverage | +0.010 [+0.003, +0.019] * | +0.194 [+0.088, +0.312] * | 11/38/0 |
++| v2 minus semantic | +0.000 [-0.000, +0.001] | +0.020 [+0.000, +0.051] | 2/47/0 |
++
++`*` = 95% CI excludes zero.
++
++## Detect@3 by mutation kind
++
++| Strategy | arithmetic (n=6) | boolean_logic (n=11) | comparison_boundary (n=6) | comparison_negation (n=10) | constant (n=5) | negation_removal (n=11) |
++|---|---|---|---|---|---|---|
++| Random | 0.00 | 0.02 | 0.00 | 0.04 | 0.04 | 0.05 |
++| Dependency-only (static) | 0.63 | 0.68 | 0.60 | 0.63 | 0.32 | 0.74 |
++| Function-trace-only | 0.68 | 0.77 | 0.72 | 0.67 | 0.72 | 0.77 |
++| Line-coverage-only | 1.00 | 0.94 | 0.92 | 0.95 | 1.00 | 0.92 |
++| Semantic-only (lexical proxy) | 0.33 | 0.82 | 0.78 | 0.60 | 0.60 | 0.69 |
++| LLM-only (legacy name heuristic) | 0.10 | 0.67 | 0.17 | 0.10 | 0.46 | 0.29 |
++| ChangeEcho v1 (function trace, 0.30/0.35/0.35) | 0.83 | 0.91 | 0.92 | 0.80 | 1.00 | 0.82 |
++| ChangeEcho v2 (line coverage, 0.30/0.35/0.35) | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.91 |
++| ChangeEcho v2 + cost-aware | 1.00 | 0.91 | 0.67 | 1.00 | 1.00 | 0.82 |
++| ChangeEcho v2 + diversity | 1.00 | 1.00 | 0.93 | 1.00 | 1.00 | 1.00 |
++| ChangeEcho v2 + diversity + cost-aware | 1.00 | 0.91 | 0.67 | 1.00 | 1.00 | 0.91 |
++| v2 minus dependency | 1.00 | 0.98 | 1.00 | 1.00 | 1.00 | 0.91 |
++| v2 minus line coverage | 0.83 | 0.82 | 0.92 | 0.70 | 0.80 | 0.73 |
++| v2 minus semantic | 1.00 | 0.95 | 1.00 | 0.95 | 1.00 | 0.91 |
++
++## Caveats
++
++- Mutants are synthetic single-token changes; they approximate but are not real regressions.
++- The semantic signal here is an offline lexical proxy, not an LLM. v2 weights were not tuned on this data (same 0.30/0.35/0.35 as v1). Re-run with `--semantic gemini` for the GenAI claim.
++- 'Legacy name heuristic' keyword-matches test names; any strength it shows on a benchmark designed around those names is leakage, not generalisation.
++- Results come from one project; conclusions need several projects (see roadmap).
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/benchmarks/results/cachetools/report.md ChangeEcho/benchmarks/results/cachetools/report.md
+--- /tmp/orig/ChangeEcho/benchmarks/results/cachetools/report.md	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/benchmarks/results/cachetools/report.md	2026-10-25 11:38:51.230181288 +0000
+@@ -0,0 +1,95 @@
++# ChangeEcho benchmark report
++
++- Project: `/tmp/proj/cachetools-7.2.4`  |  seed 1  |  semantic signal: **lexical-proxy**
++- Test pool: 366 baseline-passing tests (of 366); full-suite runtime 0.21s
++- Mutants: **98 killed** (used for ranking), 20 survived (equivalent or untested - excluded), 2 timed out, 0 invalid
++- Failing tests per killed mutant: median 5, max 234
++- Ground truth = tests that pass on baseline and fail/error on the mutant (full suite run). Selection uses only baseline traces + the diff, never mutant results.
++
++## Detection rate at a fixed test budget (mean, 95% bootstrap CI)
++
++`detect@k` = share of mutants whose regression is caught by at least one of the top-k ranked tests.
++
++| Strategy | detect@1 (k=1) | detect@3 (k=3) | detect@5 (k=5) | detect@10% (k=37) | detect@5%t (mean k shown) | detect@10%t (mean k shown) | APFD | median first-fail rank |
++|---|---|---|---|---|---|---|---|---|
++| Random | 0.04 [0.03, 0.07] | 0.11 [0.08, 0.15] | 0.15 [0.11, 0.19] | 0.46 [0.40, 0.53] | 0.35 [0.30, 0.42] (k̄=21) | 0.47 [0.41, 0.54] (k̄=40) | 0.769 [0.730, 0.806] | 68.9 |
++| Dependency-only (static) | 0.09 [0.06, 0.13] | 0.19 [0.14, 0.26] | 0.24 [0.18, 0.31] | 0.55 [0.48, 0.62] | 0.43 [0.36, 0.51] (k̄=23) | 0.59 [0.52, 0.66] (k̄=43) | 0.820 [0.780, 0.854] | 43.5 |
++| Function-trace-only | 0.11 [0.07, 0.15] | 0.27 [0.21, 0.33] | 0.35 [0.29, 0.42] | 0.70 [0.64, 0.77] | 0.59 [0.51, 0.66] (k̄=22) | 0.72 [0.65, 0.78] (k̄=41) | 0.885 [0.855, 0.914] | 22.8 |
++| Line-coverage-only | 0.57 [0.50, 0.64] | 0.77 [0.71, 0.83] | 0.84 [0.78, 0.89] | 0.99 [0.97, 1.00] | 0.94 [0.91, 0.97] (k̄=21) | 0.96 [0.93, 0.98] (k̄=39) | 0.989 [0.982, 0.994] | 1.6 |
++| Semantic-only (lexical proxy) | 0.26 [0.18, 0.33] | 0.41 [0.32, 0.49] | 0.49 [0.39, 0.59] | 0.83 [0.75, 0.90] | 0.82 [0.74, 0.89] (k̄=26) | 0.84 [0.77, 0.91] (k̄=49) | 0.943 [0.920, 0.963] | 6.0 |
++| LLM-only (legacy name heuristic) | 0.08 [0.04, 0.12] | 0.18 [0.13, 0.24] | 0.23 [0.17, 0.29] | 0.56 [0.49, 0.63] | 0.47 [0.40, 0.55] (k̄=23) | 0.59 [0.52, 0.67] (k̄=44) | 0.824 [0.786, 0.860] | 43.6 |
++| ChangeEcho v1 (function trace, 0.30/0.35/0.35) | 0.32 [0.24, 0.41] | 0.55 [0.46, 0.64] | 0.64 [0.54, 0.72] | 0.88 [0.82, 0.94] | 0.86 [0.79, 0.93] (k̄=25) | 0.90 [0.83, 0.95] (k̄=49) | 0.962 [0.942, 0.977] | 3.0 |
++| **ChangeEcho v2 (line coverage, 0.30/0.35/0.35)** | 0.68 [0.58, 0.76] | 0.86 [0.79, 0.92] | 0.89 [0.83, 0.94] | 0.99 [0.97, 1.00] | 0.99 [0.96, 1.00] (k̄=23) | 0.99 [0.97, 1.00] (k̄=46) | 0.993 [0.989, 0.996] | 1.0 |
++| ChangeEcho v2 + cost-aware | 0.67 [0.58, 0.77] | 0.80 [0.71, 0.88] | 0.88 [0.81, 0.94] | 0.97 [0.93, 1.00] | 0.97 [0.93, 1.00] (k̄=28) | 0.98 [0.95, 1.00] (k̄=55) | 0.989 [0.982, 0.995] | 1.0 |
++| ChangeEcho v2 + diversity | 0.68 [0.58, 0.76] | 0.86 [0.79, 0.92] | 0.89 [0.83, 0.94] | 0.99 [0.97, 1.00] | 0.99 [0.96, 1.00] (k̄=23) | 0.99 [0.97, 1.00] (k̄=46) | 0.993 [0.989, 0.996] | 1.0 |
++| ChangeEcho v2 + diversity + cost-aware | 0.67 [0.58, 0.77] | 0.80 [0.71, 0.88] | 0.88 [0.81, 0.94] | 0.97 [0.93, 1.00] | 0.97 [0.93, 1.00] (k̄=28) | 0.98 [0.95, 1.00] (k̄=55) | 0.989 [0.982, 0.995] | 1.0 |
++| v2 minus dependency | 0.70 [0.61, 0.78] | 0.85 [0.78, 0.91] | 0.88 [0.81, 0.94] | 1.00 [1.00, 1.00] | 1.00 [0.99, 1.00] (k̄=23) | 1.00 [1.00, 1.00] (k̄=45) | 0.994 [0.992, 0.996] | 1.0 |
++| v2 minus line coverage | 0.27 [0.19, 0.35] | 0.44 [0.35, 0.53] | 0.51 [0.41, 0.61] | 0.84 [0.77, 0.91] | 0.83 [0.75, 0.90] (k̄=26) | 0.85 [0.78, 0.92] (k̄=49) | 0.945 [0.921, 0.965] | 4.8 |
++| v2 minus semantic | 0.54 [0.47, 0.62] | 0.77 [0.69, 0.83] | 0.85 [0.80, 0.90] | 0.98 [0.95, 1.00] | 0.94 [0.90, 0.97] (k̄=21) | 0.97 [0.94, 0.99] (k̄=40) | 0.988 [0.978, 0.994] | 1.7 |
++
++## Regressions found per test executed (precision@k)
++
++| Strategy | @1 | @3 | @5 | @10% |
++|---|---|---|---|---|
++| Random | 0.045 | 0.046 | 0.043 | 0.045 |
++| Dependency-only (static) | 0.094 | 0.094 | 0.089 | 0.063 |
++| Function-trace-only | 0.108 | 0.113 | 0.106 | 0.090 |
++| Line-coverage-only | 0.572 | 0.490 | 0.432 | 0.215 |
++| Semantic-only (lexical proxy) | 0.258 | 0.208 | 0.193 | 0.102 |
++| LLM-only (legacy name heuristic) | 0.079 | 0.086 | 0.069 | 0.058 |
++| ChangeEcho v1 (function trace, 0.30/0.35/0.35) | 0.324 | 0.251 | 0.227 | 0.117 |
++| ChangeEcho v2 (line coverage, 0.30/0.35/0.35) | 0.676 | 0.535 | 0.468 | 0.192 |
++| ChangeEcho v2 + cost-aware | 0.673 | 0.507 | 0.451 | 0.187 |
++| ChangeEcho v2 + diversity | 0.676 | 0.535 | 0.468 | 0.192 |
++| ChangeEcho v2 + diversity + cost-aware | 0.673 | 0.507 | 0.451 | 0.187 |
++| v2 minus dependency | 0.696 | 0.548 | 0.469 | 0.211 |
++| v2 minus line coverage | 0.269 | 0.221 | 0.196 | 0.109 |
++| v2 minus semantic | 0.543 | 0.482 | 0.425 | 0.210 |
++
++## ChangeEcho vs each baseline (paired over the same 98 mutants)
++
++Positive difference = ChangeEcho better. W/T/L counted on detect@3.
++
++| Baseline | ΔAPFD [95% CI] | Δdetect@3 [95% CI] | W/T/L |
++|---|---|---|---|
++| Random | +0.224 [+0.186, +0.264] * | +0.750 [+0.673, +0.816] * | 85/6/7 |
++| Dependency-only (static) | +0.173 [+0.139, +0.213] * | +0.667 [+0.584, +0.743] * | 79/13/6 |
++| Function-trace-only | +0.108 [+0.079, +0.139] * | +0.596 [+0.511, +0.672] * | 82/8/8 |
++| Line-coverage-only | +0.004 [-0.002, +0.012] | +0.092 [+0.022, +0.161] * | 33/55/10 |
++| Semantic-only (lexical proxy) | +0.050 [+0.030, +0.073] * | +0.456 [+0.366, +0.547] * | 55/43/0 |
++| LLM-only (legacy name heuristic) | +0.169 [+0.133, +0.207] * | +0.681 [+0.603, +0.754] * | 81/10/7 |
++| ChangeEcho v1 (function trace, 0.30/0.35/0.35) | +0.032 [+0.017, +0.050] * | +0.314 [+0.230, +0.398] * | 37/61/0 |
++| ChangeEcho v2 + cost-aware | +0.004 [-0.001, +0.010] | +0.066 [+0.022, +0.120] * | 8/88/2 |
++| ChangeEcho v2 + diversity | +0.000 [+0.000, +0.000] | +0.000 [+0.000, +0.000] | 0/98/0 |
++| ChangeEcho v2 + diversity + cost-aware | +0.004 [-0.001, +0.010] | +0.066 [+0.022, +0.120] * | 8/88/2 |
++| v2 minus dependency | -0.001 [-0.004, +0.000] | +0.010 [+0.000, +0.031] | 1/97/0 |
++| v2 minus line coverage | +0.048 [+0.030, +0.070] * | +0.423 [+0.339, +0.513] * | 51/47/0 |
++| v2 minus semantic | +0.006 [+0.001, +0.015] * | +0.095 [+0.029, +0.163] * | 30/57/11 |
++
++`*` = 95% CI excludes zero.
++
++## Detect@3 by mutation kind
++
++| Strategy | arithmetic (n=9) | boolean_logic (n=8) | comparison_boundary (n=16) | comparison_negation (n=6) | constant (n=53) | negation_removal (n=6) |
++|---|---|---|---|---|---|---|
++| Random | 0.16 | 0.16 | 0.11 | 0.10 | 0.11 | 0.03 |
++| Dependency-only (static) | 0.16 | 0.54 | 0.20 | 0.10 | 0.14 | 0.35 |
++| Function-trace-only | 0.24 | 0.44 | 0.12 | 0.12 | 0.30 | 0.28 |
++| Line-coverage-only | 0.90 | 0.70 | 0.37 | 0.68 | 0.88 | 0.88 |
++| Semantic-only (lexical proxy) | 0.33 | 0.42 | 0.31 | 0.50 | 0.40 | 0.67 |
++| LLM-only (legacy name heuristic) | 0.60 | 0.29 | 0.11 | 0.10 | 0.13 | 0.13 |
++| ChangeEcho v1 (function trace, 0.30/0.35/0.35) | 0.49 | 0.56 | 0.38 | 0.50 | 0.60 | 0.67 |
++| ChangeEcho v2 (line coverage, 0.30/0.35/0.35) | 0.67 | 0.97 | 0.66 | 1.00 | 0.95 | 0.67 |
++| ChangeEcho v2 + cost-aware | 0.67 | 0.50 | 0.56 | 1.00 | 0.92 | 0.67 |
++| ChangeEcho v2 + diversity | 0.67 | 0.97 | 0.66 | 1.00 | 0.95 | 0.67 |
++| ChangeEcho v2 + diversity + cost-aware | 0.67 | 0.50 | 0.56 | 1.00 | 0.92 | 0.67 |
++| v2 minus dependency | 0.67 | 0.97 | 0.66 | 1.00 | 0.93 | 0.67 |
++| v2 minus line coverage | 0.33 | 0.56 | 0.38 | 0.50 | 0.42 | 0.67 |
++| v2 minus semantic | 0.67 | 0.86 | 0.44 | 0.68 | 0.87 | 0.87 |
++
++## Caveats
++
++- Mutants are synthetic single-token changes; they approximate but are not real regressions.
++- The semantic signal here is an offline lexical proxy, not an LLM. v2 weights were not tuned on this data (same 0.30/0.35/0.35 as v1). Re-run with `--semantic gemini` for the GenAI claim.
++- 'Legacy name heuristic' keyword-matches test names; any strength it shows on a benchmark designed around those names is leakage, not generalisation.
++- Results come from one project; conclusions need several projects (see roadmap).
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/benchmarks/results/shop_demo/report.md ChangeEcho/benchmarks/results/shop_demo/report.md
+--- /tmp/orig/ChangeEcho/benchmarks/results/shop_demo/report.md	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/benchmarks/results/shop_demo/report.md	2026-10-25 16:21:03.465333149 +0000
+@@ -0,0 +1,95 @@
++# ChangeEcho benchmark report
++
++- Project: `examples/shop_demo`  |  seed 1  |  semantic signal: **lexical-proxy**
++- Test pool: 53 baseline-passing tests (of 53); full-suite runtime 0.01s
++- Mutants: **69 killed** (used for ranking), 11 survived (equivalent or untested - excluded), 0 timed out, 0 invalid
++- Failing tests per killed mutant: median 2, max 17
++- Ground truth = tests that pass on baseline and fail/error on the mutant (full suite run). Selection uses only baseline traces + the diff, never mutant results.
++
++## Detection rate at a fixed test budget (mean, 95% bootstrap CI)
++
++`detect@k` = share of mutants whose regression is caught by at least one of the top-k ranked tests.
++
++| Strategy | detect@1 (k=1) | detect@3 (k=3) | detect@5 (k=5) | detect@10% (k=6) | detect@5%t (mean k shown) | detect@10%t (mean k shown) | APFD | median first-fail rank |
++|---|---|---|---|---|---|---|---|---|
++| Random | 0.05 [0.03, 0.08] | 0.14 [0.10, 0.18] | 0.23 [0.18, 0.28] | 0.26 [0.21, 0.31] | 0.10 [0.07, 0.13] (k̄=2) | 0.22 [0.17, 0.27] (k̄=5) | 0.663 [0.622, 0.703] | 18.2 |
++| Dependency-only (static) | 0.28 [0.23, 0.34] | 0.68 [0.61, 0.74] | 0.89 [0.83, 0.93] | 0.92 [0.87, 0.96] | 0.52 [0.45, 0.58] (k̄=2) | 0.87 [0.81, 0.92] (k̄=5) | 0.945 [0.925, 0.958] | 2.8 |
++| Function-trace-only | 0.20 [0.16, 0.25] | 0.55 [0.49, 0.62] | 0.73 [0.67, 0.80] | 0.78 [0.72, 0.84] | 0.39 [0.33, 0.45] (k̄=2) | 0.72 [0.65, 0.78] (k̄=5) | 0.921 [0.901, 0.936] | 3.7 |
++| Line-coverage-only | 0.33 [0.26, 0.40] | 0.67 [0.60, 0.74] | 0.81 [0.74, 0.87] | 0.84 [0.78, 0.90] | 0.53 [0.45, 0.60] (k̄=2) | 0.80 [0.73, 0.86] (k̄=5) | 0.938 [0.917, 0.952] | 2.8 |
++| Semantic-only (lexical proxy) | 0.51 [0.39, 0.62] | 0.72 [0.61, 0.82] | 0.86 [0.77, 0.93] | 0.90 [0.83, 0.96] | 0.59 [0.48, 0.71] (k̄=2) | 0.80 [0.70, 0.88] (k̄=5) | 0.958 [0.947, 0.968] | 1.4 |
++| LLM-only (legacy name heuristic) | 0.11 [0.06, 0.16] | 0.23 [0.15, 0.32] | 0.30 [0.20, 0.41] | 0.42 [0.32, 0.52] | 0.18 [0.12, 0.26] (k̄=2) | 0.30 [0.20, 0.41] (k̄=5) | 0.825 [0.782, 0.863] | 7.6 |
++| ChangeEcho v1 (function trace, 0.30/0.35/0.35) | 0.51 [0.39, 0.62] | 0.83 [0.72, 0.91] | 0.91 [0.84, 0.97] | 0.97 [0.93, 1.00] | 0.70 [0.59, 0.81] (k̄=2) | 0.91 [0.84, 0.97] (k̄=5) | 0.968 [0.959, 0.975] | 1.3 |
++| **ChangeEcho v2 (line coverage, 0.30/0.35/0.35)** | 0.61 [0.50, 0.72] | 0.86 [0.77, 0.93] | 0.97 [0.93, 1.00] | 0.99 [0.96, 1.00] | 0.77 [0.67, 0.87] (k̄=2) | 0.97 [0.93, 1.00] (k̄=5) | 0.973 [0.966, 0.980] | 1.0 |
++| ChangeEcho v2 + cost-aware | 0.58 [0.46, 0.70] | 0.88 [0.81, 0.96] | 0.97 [0.93, 1.00] | 0.97 [0.93, 1.00] | 0.78 [0.68, 0.88] (k̄=2) | 0.97 [0.93, 1.00] (k̄=5) | 0.974 [0.967, 0.980] | 1.0 |
++| ChangeEcho v2 + diversity | 0.61 [0.50, 0.72] | 0.86 [0.77, 0.93] | 0.97 [0.93, 1.00] | 0.99 [0.96, 1.00] | 0.77 [0.67, 0.87] (k̄=2) | 0.97 [0.93, 1.00] (k̄=5) | 0.973 [0.966, 0.980] | 1.0 |
++| ChangeEcho v2 + diversity + cost-aware | 0.58 [0.46, 0.70] | 0.88 [0.81, 0.96] | 0.97 [0.93, 1.00] | 0.97 [0.93, 1.00] | 0.78 [0.68, 0.88] (k̄=2) | 0.97 [0.93, 1.00] (k̄=5) | 0.974 [0.967, 0.980] | 1.0 |
++| v2 minus dependency | 0.64 [0.53, 0.75] | 0.81 [0.71, 0.90] | 0.93 [0.87, 0.99] | 0.94 [0.88, 0.99] | 0.75 [0.65, 0.86] (k̄=2) | 0.93 [0.87, 0.99] (k̄=5) | 0.971 [0.963, 0.978] | 1.0 |
++| v2 minus line coverage | 0.51 [0.39, 0.62] | 0.83 [0.72, 0.91] | 0.90 [0.83, 0.96] | 0.97 [0.93, 1.00] | 0.70 [0.59, 0.81] (k̄=2) | 0.90 [0.83, 0.96] (k̄=5) | 0.967 [0.959, 0.975] | 1.3 |
++| v2 minus semantic | 0.47 [0.40, 0.55] | 0.80 [0.74, 0.85] | 0.94 [0.89, 0.98] | 0.96 [0.92, 0.99] | 0.69 [0.61, 0.76] (k̄=2) | 0.93 [0.89, 0.97] (k̄=5) | 0.960 [0.942, 0.971] | 2.2 |
++
++## Regressions found per test executed (precision@k)
++
++| Strategy | @1 | @3 | @5 | @10% |
++|---|---|---|---|---|
++| Random | 0.052 | 0.055 | 0.058 | 0.057 |
++| Dependency-only (static) | 0.283 | 0.283 | 0.267 | 0.249 |
++| Function-trace-only | 0.201 | 0.240 | 0.237 | 0.230 |
++| Line-coverage-only | 0.329 | 0.331 | 0.297 | 0.283 |
++| Semantic-only (lexical proxy) | 0.507 | 0.307 | 0.261 | 0.232 |
++| LLM-only (legacy name heuristic) | 0.109 | 0.104 | 0.090 | 0.101 |
++| ChangeEcho v1 (function trace, 0.30/0.35/0.35) | 0.510 | 0.354 | 0.281 | 0.267 |
++| ChangeEcho v2 (line coverage, 0.30/0.35/0.35) | 0.610 | 0.401 | 0.324 | 0.291 |
++| ChangeEcho v2 + cost-aware | 0.580 | 0.415 | 0.333 | 0.297 |
++| ChangeEcho v2 + diversity | 0.610 | 0.401 | 0.324 | 0.291 |
++| ChangeEcho v2 + diversity + cost-aware | 0.580 | 0.415 | 0.333 | 0.297 |
++| v2 minus dependency | 0.639 | 0.401 | 0.327 | 0.307 |
++| v2 minus line coverage | 0.510 | 0.355 | 0.277 | 0.261 |
++| v2 minus semantic | 0.471 | 0.409 | 0.348 | 0.330 |
++
++## ChangeEcho vs each baseline (paired over the same 69 mutants)
++
++Positive difference = ChangeEcho better. W/T/L counted on detect@3.
++
++| Baseline | ΔAPFD [95% CI] | Δdetect@3 [95% CI] | W/T/L |
++|---|---|---|---|
++| Random | +0.310 [+0.269, +0.351] * | +0.714 [+0.622, +0.796] * | 59/4/6 |
++| Dependency-only (static) | +0.029 [+0.014, +0.049] * | +0.172 [+0.078, +0.261] * | 44/16/9 |
++| Function-trace-only | +0.052 [+0.036, +0.074] * | +0.303 [+0.204, +0.394] * | 52/7/10 |
++| Line-coverage-only | +0.035 [+0.019, +0.057] * | +0.181 [+0.083, +0.278] * | 36/23/10 |
++| Semantic-only (lexical proxy) | +0.015 [+0.009, +0.021] * | +0.138 [+0.058, +0.225] * | 10/59/0 |
++| LLM-only (legacy name heuristic) | +0.148 [+0.113, +0.189] * | +0.623 [+0.520, +0.722] * | 52/17/0 |
++| ChangeEcho v1 (function trace, 0.30/0.35/0.35) | +0.006 [+0.003, +0.009] * | +0.029 [+0.000, +0.072] | 2/67/0 |
++| ChangeEcho v2 + cost-aware | -0.001 [-0.004, +0.003] | -0.029 [-0.087, +0.014] | 1/65/3 |
++| ChangeEcho v2 + diversity | +0.000 [+0.000, +0.000] | +0.000 [+0.000, +0.000] | 0/69/0 |
++| ChangeEcho v2 + diversity + cost-aware | -0.001 [-0.004, +0.003] | -0.029 [-0.087, +0.014] | 1/65/3 |
++| v2 minus dependency | +0.002 [-0.000, +0.005] | +0.043 [+0.000, +0.101] | 3/66/0 |
++| v2 minus line coverage | +0.006 [+0.004, +0.009] * | +0.029 [+0.000, +0.072] | 2/67/0 |
++| v2 minus semantic | +0.013 [+0.001, +0.032] * | +0.055 [-0.032, +0.139] | 28/32/9 |
++
++`*` = 95% CI excludes zero.
++
++## Detect@3 by mutation kind
++
++| Strategy | arithmetic (n=15) | boolean_logic (n=3) | comparison_boundary (n=16) | constant (n=33) | negation_removal (n=2) |
++|---|---|---|---|---|---|
++| Random | 0.19 | 0.33 | 0.06 | 0.13 | 0.25 |
++| Dependency-only (static) | 0.71 | 0.93 | 0.59 | 0.68 | 0.90 |
++| Function-trace-only | 0.68 | 0.70 | 0.43 | 0.52 | 0.85 |
++| Line-coverage-only | 0.81 | 0.70 | 0.46 | 0.70 | 0.85 |
++| Semantic-only (lexical proxy) | 0.53 | 0.67 | 0.75 | 0.77 | 1.00 |
++| LLM-only (legacy name heuristic) | 0.20 | 0.33 | 0.25 | 0.24 | 0.00 |
++| ChangeEcho v1 (function trace, 0.30/0.35/0.35) | 0.67 | 1.00 | 0.94 | 0.82 | 1.00 |
++| ChangeEcho v2 (line coverage, 0.30/0.35/0.35) | 0.73 | 1.00 | 0.94 | 0.85 | 1.00 |
++| ChangeEcho v2 + cost-aware | 0.73 | 1.00 | 1.00 | 0.88 | 1.00 |
++| ChangeEcho v2 + diversity | 0.73 | 1.00 | 0.94 | 0.85 | 1.00 |
++| ChangeEcho v2 + diversity + cost-aware | 0.73 | 1.00 | 1.00 | 0.88 | 1.00 |
++| v2 minus dependency | 0.73 | 1.00 | 0.81 | 0.82 | 1.00 |
++| v2 minus line coverage | 0.67 | 1.00 | 0.94 | 0.82 | 1.00 |
++| v2 minus semantic | 0.88 | 0.97 | 0.72 | 0.79 | 0.75 |
++
++## Caveats
++
++- Mutants are synthetic single-token changes; they approximate but are not real regressions.
++- The semantic signal here is an offline lexical proxy, not an LLM. v2 weights were not tuned on this data (same 0.30/0.35/0.35 as v1). Re-run with `--semantic gemini` for the GenAI claim.
++- 'Legacy name heuristic' keyword-matches test names; any strength it shows on a benchmark designed around those names is leakage, not generalisation.
++- Results come from one project; conclusions need several projects (see roadmap).
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/dashboard/project_api.py ChangeEcho/dashboard/project_api.py
+--- /tmp/orig/ChangeEcho/dashboard/project_api.py	2026-10-25 05:20:49.000000000 +0000
++++ ChangeEcho/dashboard/project_api.py	2026-10-25 11:41:42.536058885 +0000
+@@ -22,6 +22,7 @@
+ from src.agents.test_verification_agent import TestVerificationAgent
+ from src.change_analyzer import ChangeAnalyzer
+ from src.config import ChangeEchoConfig
++from src.coverage_signal import changed_lines_from_diff, line_scores
+ from src.dependency_analyzer import DependencyAnalyzer
+ from src.llm_reasoner import LLMReasoner
+ from src.project_intake import IntakeError, ProjectContext, ProjectIntake
+@@ -129,6 +130,33 @@
+         self.visit_FunctionDef(node)
+ 
+ 
++COVERAGE_BATCH_SIZE = 100         # tests per container: keeps the docker command line well under Windows' 32k limit
++MAX_COVERAGE_TESTS = 1000         # upper bound for one "collect coverage" request (10 containers)
++
++
++def _clean_line_payload(raw) -> Dict[str, Dict[str, List[List[int]]]]:
++    """Accept only {nodeid: {path: [[int, int], ...]}}; anything else from the container is dropped."""
++    cleaned: Dict[str, Dict[str, List[List[int]]]] = {}
++    if not isinstance(raw, dict):
++        return cleaned
++    for nodeid, per_file in raw.items():
++        if not isinstance(nodeid, str) or not isinstance(per_file, dict):
++            continue
++        files: Dict[str, List[List[int]]] = {}
++        for path, ranges in per_file.items():
++            if not isinstance(path, str) or not isinstance(ranges, list):
++                continue
++            good = [
++                [int(r[0]), int(r[1])]
++                for r in ranges
++                if isinstance(r, list) and len(r) == 2 and all(isinstance(n, int) and not isinstance(n, bool) for n in r)
++            ]
++            if good:
++                files[path] = good
++        cleaned[nodeid] = files
++    return cleaned
++
++
+ def _extract_sandbox_metadata(output: str) -> Optional[Dict]:
+     marker_prefix = "CHANGEECHO_RESULT="
+     marker_index = output.find(marker_prefix)
+@@ -855,6 +883,15 @@
+         )
+         trace_scores[test_name] = 1.0 if set(calls).intersection(modified_functions) else 0.0
+ 
++    # Line-level refinement: did the test execute the exact lines the diff touches?
++    # (Coverage was recorded on the modified tree, so compare against new-side line numbers.)
++    coverage_mode = "function" if context.traces else "none"
++    covered_tests = [name for name in candidate_tests if name in context.lines]
++    if covered_tests:
++        changed_lines = changed_lines_from_diff(context.diff_text, side="new")
++        trace_scores.update(line_scores(context.lines, changed_lines, covered_tests, trace_scores))
++        coverage_mode = "line"
++
+     selector = TestSelector(
+         config=ChangeEchoConfig(
+             weight_dependency=w_dep,
+@@ -909,6 +946,11 @@
+         warnings.append("No existing Python tests were discovered. Suggested scenarios below are drafts and were not executed.")
+     if not context.traces and candidate_tests:
+         warnings.append("No execution traces are available yet. Run the prioritized tests in the isolated sandbox to collect traces.")
++    if candidate_tests and context.traces and len(context.traces) < len(candidate_tests):
++        warnings.append(
++            f"Execution traces cover {len(context.traces)} of {len(candidate_tests)} tests. "
++            "Use 'Collect coverage' once so every test can be scored by the code it actually runs."
++        )
+     if not os.environ.get("CHANGEECHO_SANDBOX_IMAGE"):
+         warnings.append("Test execution is disabled until CHANGEECHO_SANDBOX_IMAGE points to a prebuilt, trusted test image.")
+     if llm_result.source != "GEMINI_API":
+@@ -955,6 +997,12 @@
+         "proposal_comparison": (context.latest_report or {}).get("proposal_comparison"),
+         "trace_count": len(context.traces),
+         "traces": context.traces,
++        "coverage_signal": {
++            "mode": coverage_mode,
++            "tests_with_function_traces": len(context.traces),
++            "tests_with_line_coverage": len(covered_tests),
++            "tests_total": len(candidate_tests),
++        },
+         "dependency_graph": {
+             "function_count": len(dependency_result.all_nodes),
+             "edge_count": len(dependency_result.call_edges),
+@@ -1116,9 +1164,25 @@
+     output_tail = [""]
+     output_size = [0]
+     truncated = [False]
++    marker_prefix = "CHANGEECHO_RESULT="
++    marker_line = [""]
++    pending = [""]
++
++    def note_marker(text: str):
++        index = text.find(marker_prefix)
++        if index >= 0:
++            marker_line[0] = text[index:]
+ 
+     def capture_output():
+         for chunk in iter(lambda: process.stdout.read(4096), ""):
++            # The shown output keeps only the first/last few KB, so remember the full result line
++            # (it carries traces and executed lines and can be much larger than that window).
++            pending[0] += chunk
++            while "\n" in pending[0]:
++                complete, pending[0] = pending[0].split("\n", 1)
++                note_marker(complete)
++            if len(pending[0]) > 8_000_000:
++                pending[0] = ""
+             output_size[0] += len(chunk)
+             if not truncated[0] and output_size[0] <= 12000:
+                 output_prefix.append(chunk)
+@@ -1141,15 +1205,18 @@
+         output_thread.join(timeout=5)
+         return {"status": "timeout", "message": "Sandbox test run exceeded 120 seconds and was stopped."}
+     output_thread.join(timeout=5)
++    note_marker(pending[0])
+ 
+     prefix_text = "".join(output_prefix)
+     output = prefix_text + ("\n...[output truncated]...\n" + output_tail[0] if truncated[0] else "")
+-    payload = _extract_sandbox_metadata(output)
++    payload = _extract_sandbox_metadata(marker_line[0] or output)
+     if payload is not None:
+         traces = payload.get("traces", {})
+         traces = traces if isinstance(traces, dict) else {}
+         if persist_traces:
+-            context.traces = traces
++            # Merge so that running a subset later does not discard what earlier runs learned.
++            context.traces.update(traces)
++            context.lines.update(_clean_line_payload(payload.get("lines")))
+         results = payload.get("results", {})
+         results = results if isinstance(results, dict) else {}
+         if persist_traces and context.latest_report is not None:
+@@ -1192,6 +1259,67 @@
+     return result
+ 
+ 
++class ProjectSessionRequest(BaseModel):
++    session_id: str
++
++
++@router.post("/api/project/collect-coverage")
++def collect_project_coverage(request: ProjectSessionRequest, http_request: Request):
++    """Run the discovered suite once in the sandbox to record per-test function and line coverage."""
++    try:
++        context = _get_owned_context(request.session_id, http_request.state.user["user_id"])
++    except IntakeError as exc:
++        raise HTTPException(status_code=404, detail=str(exc)) from exc
++    names = sorted(context.test_locations)
++    if not names:
++        raise HTTPException(status_code=400, detail="No existing Python tests were discovered in this project.")
++    selected = names[:MAX_COVERAGE_TESTS]
++    batches = [selected[i:i + COVERAGE_BATCH_SIZE] for i in range(0, len(selected), COVERAGE_BATCH_SIZE)]
++
++    counts = {"passed": 0, "failed": 0, "skipped": 0, "not_reported": 0}
++    results: Dict[str, str] = {}
++    duration = 0.0
++    any_failed = False
++    for index, batch in enumerate(batches, start=1):
++        outcome = _run_sandboxed_tests(context, batch, container_suffix=f"cov{index}")
++        if outcome["status"] not in {"completed", "failed"}:
++            if index == 1:
++                return outcome                                   # nothing ran (no Docker, no image, ...)
++            outcome["message"] = f"Stopped after {index - 1} of {len(batches)} batches: {outcome.get('message', '')}"
++            outcome["coverage"] = _coverage_summary(context, selected, names)
++            return outcome
++        any_failed = any_failed or outcome["status"] == "failed"
++        duration += float(outcome.get("duration_seconds", 0.0) or 0.0)
++        results.update(outcome.get("results") or {})
++        for key in counts:
++            counts[key] += int((outcome.get("counts") or {}).get(key, 0))
++
++    coverage = _coverage_summary(context, selected, names)
++    return {
++        "status": "failed" if any_failed else "completed",
++        "duration_seconds": round(duration, 2),
++        "results": results,
++        "counts": counts,
++        "test_count": len(selected),
++        "batches": len(batches),
++        "coverage": coverage,
++        "message": (
++            f"Recorded coverage for {coverage['tests_with_line_coverage']} of {len(selected)} tests"
++            + (f" in {len(batches)} sandbox runs" if len(batches) > 1 else "")
++            + (f" (first {MAX_COVERAGE_TESTS} of {len(names)} tests)" if coverage["truncated"] else "")
++            + ". Run the analysis again to re-rank tests using the executed lines."
++        ),
++    }
++
++
++def _coverage_summary(context: ProjectContext, selected: List[str], all_names: List[str]) -> Dict:
++    return {
++        "tests_run": len(selected),
++        "tests_with_line_coverage": sum(1 for name in selected if name in context.lines),
++        "truncated": len(all_names) > len(selected),
++    }
++
++
+ def _classify_test_comparison(baseline_status: str, modified_status: str) -> str:
+     if baseline_status == "PASSED" and modified_status == "FAILED":
+         return "CONFIRMED_REGRESSION"
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/dashboard/web/report.html ChangeEcho/dashboard/web/report.html
+--- /tmp/orig/ChangeEcho/dashboard/web/report.html	2026-10-25 05:21:19.000000000 +0000
++++ ChangeEcho/dashboard/web/report.html	2026-10-25 11:37:48.851618241 +0000
+@@ -91,11 +91,12 @@
+                                 <div class="execution-row">
+                                     <button id="runTestsButton" type="button" class="secondary-button" disabled>Run selected tests</button>
+                                     <button id="compareTestsButton" type="button" class="quiet-button" disabled>Compare baseline vs modified</button>
++                                    <button id="collectCoverageButton" type="button" class="quiet-button" disabled title="Runs the whole suite once in the sandbox and records which lines each test executes">Collect coverage</button>
+                                     <span id="sandboxNote" class="small-note"></span>
+                                 </div>
+                                 <div id="executionResult" class="execution-result hidden" role="status" aria-live="polite"></div>
+                                 <div id="comparisonResult" class="execution-result hidden" role="status" aria-live="polite"></div>
+-                                <button id="refreshAnalysisButton" class="text-button hidden" type="button">Refresh ranking with collected traces</button>
++                                <button id="refreshAnalysisButton" class="text-button hidden" type="button">Refresh ranking with collected coverage</button>
+                             </section>
+                             <section class="report-section proposal-section">
+                                 <div class="section-heading"><div><p class="step-label">TEST GAPS</p><h3>Proposed regression tests</h3></div><span id="proposalMeta" class="section-meta"></span></div>
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/dashboard/web/report.js ChangeEcho/dashboard/web/report.js
+--- /tmp/orig/ChangeEcho/dashboard/web/report.js	2026-10-25 05:21:00.000000000 +0000
++++ ChangeEcho/dashboard/web/report.js	2026-10-25 11:37:29.466597564 +0000
+@@ -2,6 +2,7 @@
+     const reportTabs = [...document.querySelectorAll(".report-tab")];
+     const runTestsButton = document.getElementById("runTestsButton");
+     const compareTestsButton = document.getElementById("compareTestsButton");
++    const collectCoverageButton = document.getElementById("collectCoverageButton");
+     const executionResult = document.getElementById("executionResult");
+     const comparisonResult = document.getElementById("comparisonResult");
+     const testProposals = document.getElementById("testProposals");
+@@ -821,6 +822,7 @@
+         const canRun = data.sandbox_configured && data.selected_tests.length > 0;
+         runTestsButton.disabled = !canRun;
+         compareTestsButton.disabled = !(canRun && data.baseline_available);
++        collectCoverageButton.disabled = !(data.sandbox_configured && data.tests_found > 0);
+         document.getElementById("sandboxNote").textContent = data.sandbox_configured
+             ? (data.baseline_available
+                 ? "Run selected tests or compare matching tests against the baseline in isolated containers."
+@@ -895,6 +897,37 @@
+         }
+     });
+ 
++    collectCoverageButton.addEventListener("click", async () => {
++        if (!latestReport) return;
++        collectCoverageButton.disabled = true;
++        collectCoverageButton.textContent = "Collecting coverage...";
++        executionResult.classList.remove("hidden");
++        executionResult.replaceChildren();
++        addText(executionResult, "p", "Running the suite once in a network-disabled Docker container to record which lines each test executes.");
++        try {
++            const result = await postJson("/api/project/collect-coverage", { session_id: latestReport.session_id });
++            executionResult.replaceChildren();
++            addText(executionResult, "h4", `Coverage ${result.status.replaceAll("_", " ")}`);
++            addText(executionResult, "p", result.message || "The coverage run finished.");
++            if (result.coverage) {
++                addText(
++                    executionResult,
++                    "p",
++                    `${result.coverage.tests_with_line_coverage} of ${result.coverage.tests_run} tests have line coverage` + (result.coverage.truncated ? " (suite larger than the per-run limit; only the first tests were covered)" : ""),
++                    "execution-summary",
++                );
++                refreshButton.classList.remove("hidden");
++            }
++        } catch (error) {
++            executionResult.replaceChildren();
++            addText(executionResult, "h4", "Coverage collection unavailable");
++            addText(executionResult, "p", error.message);
++        } finally {
++            collectCoverageButton.disabled = !(latestReport && latestReport.sandbox_configured && latestReport.tests_found > 0);
++            collectCoverageButton.textContent = "Collect coverage";
++        }
++    });
++
+     compareTestsButton.addEventListener("click", async () => {
+         if (!latestReport || !latestReport.baseline_available) return;
+         compareTestsButton.disabled = true;
+@@ -977,7 +1010,7 @@
+             reportMessage.textContent = error.message;
+         } finally {
+             refreshButton.disabled = false;
+-            refreshButton.textContent = "Refresh ranking with collected traces";
++            refreshButton.textContent = "Refresh ranking with collected coverage";
+         }
+     });
+ 
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/examples/shop_demo/README.md ChangeEcho/examples/shop_demo/README.md
+--- /tmp/orig/ChangeEcho/examples/shop_demo/README.md	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/examples/shop_demo/README.md	2026-10-25 11:42:17.647260743 +0000
+@@ -0,0 +1,6 @@
++# shop_demo
++
++A small order-pricing codebase used to demo the ChangeEcho benchmark offline (no downloads, no Docker):
++pricing and discounts, inventory, shipping, and an order builder that ties them together, with a ~50-test suite.
++
++    python -m src.benchmark.cli run --project examples/shop_demo --src shop --out out/shop_demo --max-mutants 80
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/examples/shop_demo/conftest.py ChangeEcho/examples/shop_demo/conftest.py
+--- /tmp/orig/ChangeEcho/examples/shop_demo/conftest.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/examples/shop_demo/conftest.py	2026-10-25 11:42:27.305426752 +0000
+@@ -0,0 +1 @@
++# Presence of this file puts examples/shop_demo on sys.path so `import shop` works from any invocation directory.
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/examples/shop_demo/shop/inventory.py ChangeEcho/examples/shop_demo/shop/inventory.py
+--- /tmp/orig/ChangeEcho/examples/shop_demo/shop/inventory.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/examples/shop_demo/shop/inventory.py	2026-10-25 11:42:17.650573855 +0000
+@@ -0,0 +1,25 @@
++"""Stock keeping."""
++
++
++class Inventory:
++    def __init__(self, stock=None):
++        self._stock = dict(stock or {})
++
++    def available(self, sku):
++        return self._stock.get(sku, 0)
++
++    def reserve(self, sku, qty):
++        if qty <= 0:
++            raise ValueError("qty must be positive")
++        if qty > self.available(sku):
++            return False
++        self._stock[sku] = self.available(sku) - qty
++        return True
++
++    def restock(self, sku, qty):
++        if qty <= 0:
++            raise ValueError("qty must be positive")
++        self._stock[sku] = self.available(sku) + qty
++
++    def low_stock(self, threshold=5):
++        return sorted(sku for sku, qty in self._stock.items() if qty <= threshold)
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/examples/shop_demo/shop/orders.py ChangeEcho/examples/shop_demo/shop/orders.py
+--- /tmp/orig/ChangeEcho/examples/shop_demo/shop/orders.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/examples/shop_demo/shop/orders.py	2026-10-25 11:42:17.652231549 +0000
+@@ -0,0 +1,22 @@
++"""Order assembly: combines pricing, inventory and shipping."""
++from shop.pricing import add_tax, line_total
++from shop.shipping import shipping_cost
++
++
++class OrderError(Exception):
++    pass
++
++
++def build_order(items, inventory, loyalty_years=0, express=False):
++    if not items:
++        raise OrderError("empty order")
++    for item in items:
++        if inventory.available(item["sku"]) < item["quantity"]:
++            raise OrderError(f"insufficient stock for {item['sku']}")
++    subtotal = sum(line_total(i["unit_price"], i["quantity"], loyalty_years) for i in items)
++    weight = sum(i["weight_kg"] * i["quantity"] for i in items)
++    shipping = shipping_cost(subtotal, weight, express)
++    total = add_tax(subtotal) + shipping
++    for item in items:
++        inventory.reserve(item["sku"], item["quantity"])
++    return {"subtotal": round(subtotal, 2), "shipping": shipping, "total": round(total, 2)}
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/examples/shop_demo/shop/pricing.py ChangeEcho/examples/shop_demo/shop/pricing.py
+--- /tmp/orig/ChangeEcho/examples/shop_demo/shop/pricing.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/examples/shop_demo/shop/pricing.py	2026-10-25 11:42:17.649734660 +0000
+@@ -0,0 +1,39 @@
++"""Discount, loyalty and tax rules."""
++
++TAX_RATE = 0.08
++
++
++def apply_discount(price, percent):
++    if percent < 0 or percent > 100:
++        raise ValueError("percent must be between 0 and 100")
++    return round(price * (1 - percent / 100), 2)
++
++
++def bulk_discount_percent(quantity):
++    if quantity >= 100:
++        return 20
++    if quantity >= 50:
++        return 10
++    if quantity >= 10:
++        return 5
++    return 0
++
++
++def loyalty_discount_percent(years):
++    if years >= 5:
++        return 10
++    if years >= 2:
++        return 5
++    return 0
++
++
++def line_total(unit_price, quantity, loyalty_years=0):
++    """Best of the bulk and loyalty discounts (they do not stack)."""
++    if quantity <= 0:
++        raise ValueError("quantity must be positive")
++    percent = max(bulk_discount_percent(quantity), loyalty_discount_percent(loyalty_years))
++    return apply_discount(unit_price * quantity, percent)
++
++
++def add_tax(amount, rate=TAX_RATE):
++    return round(amount * (1 + rate), 2)
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/examples/shop_demo/shop/shipping.py ChangeEcho/examples/shop_demo/shop/shipping.py
+--- /tmp/orig/ChangeEcho/examples/shop_demo/shop/shipping.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/examples/shop_demo/shop/shipping.py	2026-10-25 11:42:17.651375557 +0000
+@@ -0,0 +1,20 @@
++"""Shipping cost and delivery estimates."""
++
++FREE_SHIPPING_THRESHOLD = 50
++MAX_WEIGHT_KG = 30
++
++
++def shipping_cost(subtotal, weight_kg, express=False):
++    if weight_kg > MAX_WEIGHT_KG:
++        raise ValueError("parcel too heavy")
++    if subtotal >= FREE_SHIPPING_THRESHOLD and not express:
++        return 0.0
++    base = 5.0 if weight_kg <= 1 else 5.0 + (weight_kg - 1) * 2.0
++    return round(base * 2 if express else base, 2)
++
++
++def estimated_days(distance_km, express=False):
++    if distance_km < 0:
++        raise ValueError("distance must be non-negative")
++    days = 1 if distance_km <= 100 else 3 if distance_km <= 1000 else 7
++    return max(1, days // 2) if express else days
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/examples/shop_demo/tests/test_inventory.py ChangeEcho/examples/shop_demo/tests/test_inventory.py
+--- /tmp/orig/ChangeEcho/examples/shop_demo/tests/test_inventory.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/examples/shop_demo/tests/test_inventory.py	2026-10-25 11:42:17.653888006 +0000
+@@ -0,0 +1,62 @@
++import pytest
++from shop.inventory import Inventory
++
++
++def test_available_unknown_sku_is_zero():
++    assert Inventory().available("x") == 0
++
++
++def test_reserve_reduces_stock():
++    inv = Inventory({"a": 5})
++    assert inv.reserve("a", 2) is True
++    assert inv.available("a") == 3
++
++
++def test_reserve_exact_stock_is_allowed():
++    inv = Inventory({"a": 5})
++    assert inv.reserve("a", 5) is True
++    assert inv.available("a") == 0
++
++
++def test_reserve_more_than_stock_fails_without_change():
++    inv = Inventory({"a": 5})
++    assert inv.reserve("a", 6) is False
++    assert inv.available("a") == 5
++
++
++def test_reserve_rejects_non_positive():
++    with pytest.raises(ValueError):
++        Inventory({"a": 5}).reserve("a", 0)
++
++
++def test_restock_adds_to_existing():
++    inv = Inventory({"a": 1})
++    inv.restock("a", 4)
++    assert inv.available("a") == 5
++
++
++def test_restock_new_sku():
++    inv = Inventory()
++    inv.restock("n", 3)
++    assert inv.available("n") == 3
++
++
++def test_restock_rejects_non_positive():
++    with pytest.raises(ValueError):
++        Inventory().restock("a", -2)
++
++
++def test_low_stock_threshold_is_inclusive():
++    inv = Inventory({"a": 5, "b": 6, "c": 0})
++    assert inv.low_stock() == ["a", "c"]
++
++
++def test_low_stock_custom_threshold():
++    assert Inventory({"a": 5, "b": 6}).low_stock(threshold=6) == ["a", "b"]
++
++
++def test_inventory_copies_initial_stock():
++    source = {"a": 2}
++    inv = Inventory(source)
++    inv.reserve("a", 1)
++    assert source == {"a": 2}
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/examples/shop_demo/tests/test_orders.py ChangeEcho/examples/shop_demo/tests/test_orders.py
+--- /tmp/orig/ChangeEcho/examples/shop_demo/tests/test_orders.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/examples/shop_demo/tests/test_orders.py	2026-10-25 11:42:27.320183753 +0000
+@@ -0,0 +1,65 @@
++import pytest
++from shop.inventory import Inventory
++from shop.orders import OrderError, build_order
++
++ITEM = {"sku": "pen", "unit_price": 2.0, "quantity": 10, "weight_kg": 0.1}
++
++
++def stocked(qty=100):
++    return Inventory({"pen": qty, "pad": qty})
++
++
++def test_empty_order_rejected():
++    with pytest.raises(OrderError):
++        build_order([], stocked())
++
++
++def test_insufficient_stock_rejected():
++    with pytest.raises(OrderError):
++        build_order([dict(ITEM, quantity=11)], Inventory({"pen": 10}))
++
++
++def test_exact_stock_is_enough():
++    inv = Inventory({"pen": 10})
++    assert build_order([ITEM], inv)["subtotal"] == 19.0
++    assert inv.available("pen") == 0
++
++
++def test_order_reserves_stock():
++    inv = stocked(50)
++    build_order([ITEM], inv)
++    assert inv.available("pen") == 40
++
++
++def test_failed_order_does_not_touch_stock():
++    inv = Inventory({"pen": 10, "pad": 0})
++    with pytest.raises(OrderError):
++        build_order([ITEM, {"sku": "pad", "unit_price": 1.0, "quantity": 1, "weight_kg": 0.2}], inv)
++    assert inv.available("pen") == 10
++
++
++def test_totals_with_shipping_below_free_threshold():
++    order = build_order([ITEM], stocked())
++    assert order == {"subtotal": 19.0, "shipping": 5.0, "total": 25.52}
++
++
++def test_free_shipping_above_threshold():
++    big = dict(ITEM, unit_price=10.0)
++    order = build_order([big], stocked())
++    assert order["shipping"] == 0.0 and order["subtotal"] == 95.0
++
++
++def test_loyalty_discount_flows_into_order():
++    order = build_order([dict(ITEM, unit_price=10.0)], stocked(), loyalty_years=5)
++    assert order["subtotal"] == 90.0
++
++
++def test_express_flows_into_order():
++    order = build_order([ITEM], stocked(), express=True)
++    assert order["shipping"] == 10.0
++
++
++def test_multiple_items_sum_weight_and_subtotal():
++    items = [ITEM, {"sku": "pad", "unit_price": 3.0, "quantity": 1, "weight_kg": 0.5}]
++    order = build_order(items, stocked())
++    assert order["subtotal"] == 22.0
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/examples/shop_demo/tests/test_pricing.py ChangeEcho/examples/shop_demo/tests/test_pricing.py
+--- /tmp/orig/ChangeEcho/examples/shop_demo/tests/test_pricing.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/examples/shop_demo/tests/test_pricing.py	2026-10-25 11:42:17.653102983 +0000
+@@ -0,0 +1,82 @@
++import pytest
++from shop.pricing import add_tax, apply_discount, bulk_discount_percent, line_total, loyalty_discount_percent
++
++
++def test_apply_discount_basic():
++    assert apply_discount(200, 25) == 150.0
++
++
++def test_apply_discount_zero_percent_keeps_price():
++    assert apply_discount(80, 0) == 80.0
++
++
++def test_apply_discount_full_percent_is_free():
++    assert apply_discount(80, 100) == 0.0
++
++
++def test_apply_discount_rejects_negative_percent():
++    with pytest.raises(ValueError):
++        apply_discount(10, -1)
++
++
++def test_apply_discount_rejects_over_hundred():
++    with pytest.raises(ValueError):
++        apply_discount(10, 101)
++
++
++def test_bulk_below_first_tier():
++    assert bulk_discount_percent(9) == 0
++
++
++def test_bulk_first_tier_boundary():
++    assert bulk_discount_percent(10) == 5
++
++
++def test_bulk_second_tier_boundary():
++    assert bulk_discount_percent(50) == 10
++
++
++def test_bulk_third_tier_boundary():
++    assert bulk_discount_percent(100) == 20
++
++
++def test_bulk_between_tiers():
++    assert bulk_discount_percent(49) == 5
++    assert bulk_discount_percent(99) == 10
++
++
++def test_loyalty_new_customer():
++    assert loyalty_discount_percent(1) == 0
++
++
++def test_loyalty_two_year_boundary():
++    assert loyalty_discount_percent(2) == 5
++
++
++def test_loyalty_five_year_boundary():
++    assert loyalty_discount_percent(5) == 10
++
++
++def test_line_total_no_discount():
++    assert line_total(10, 3) == 30.0
++
++
++def test_line_total_uses_bulk_discount():
++    assert line_total(10, 10) == 95.0
++
++
++def test_line_total_uses_best_discount_not_stacked():
++    assert line_total(10, 10, loyalty_years=5) == 90.0      # loyalty 10% beats bulk 5%, no stacking
++
++
++def test_line_total_rejects_zero_quantity():
++    with pytest.raises(ValueError):
++        line_total(10, 0)
++
++
++def test_add_tax_default_rate():
++    assert add_tax(100) == 108.0
++
++
++def test_add_tax_custom_rate():
++    assert add_tax(100, 0.2) == 120.0
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/examples/shop_demo/tests/test_shipping.py ChangeEcho/examples/shop_demo/tests/test_shipping.py
+--- /tmp/orig/ChangeEcho/examples/shop_demo/tests/test_shipping.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/examples/shop_demo/tests/test_shipping.py	2026-10-25 11:42:17.654691655 +0000
+@@ -0,0 +1,58 @@
++import pytest
++from shop.shipping import estimated_days, shipping_cost
++
++
++def test_free_shipping_at_threshold():
++    assert shipping_cost(50, 1) == 0.0
++
++
++def test_not_free_just_below_threshold():
++    assert shipping_cost(49.99, 1) == 5.0
++
++
++def test_light_parcel_flat_rate():
++    assert shipping_cost(10, 1) == 5.0
++
++
++def test_heavier_parcel_adds_per_kg():
++    assert shipping_cost(10, 4) == 11.0
++
++
++def test_express_doubles_cost():
++    assert shipping_cost(10, 1, express=True) == 10.0
++
++
++def test_express_is_never_free():
++    assert shipping_cost(500, 1, express=True) == 10.0
++
++
++def test_weight_limit_is_inclusive():
++    assert shipping_cost(10, 30) == 63.0
++
++
++def test_over_weight_limit_rejected():
++    with pytest.raises(ValueError):
++        shipping_cost(10, 31)
++
++
++def test_estimated_days_local():
++    assert estimated_days(100) == 1
++
++
++def test_estimated_days_regional():
++    assert estimated_days(101) == 3
++    assert estimated_days(1000) == 3
++
++
++def test_estimated_days_far():
++    assert estimated_days(1001) == 7
++
++
++def test_estimated_days_express_is_faster():
++    assert estimated_days(500, express=True) == 1
++    assert estimated_days(5000, express=True) == 3
++
++
++def test_estimated_days_rejects_negative():
++    with pytest.raises(ValueError):
++        estimated_days(-1)
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/requirements-lock.txt ChangeEcho/requirements-lock.txt
+--- /tmp/orig/ChangeEcho/requirements-lock.txt	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/requirements-lock.txt	2026-10-25 11:28:55.117450713 +0000
+@@ -0,0 +1,36 @@
++# Full pip freeze from the original project (converted from UTF-16 to UTF-8).
++annotated-types==0.8.0
++anyio==4.15.1
++certifi==2026.7.22
++cffi==2.1.1
++charset-normalizer==3.5.2
++colorama==0.4.6
++cryptography==50.0.2
++distro==1.9.0
++google-auth==2.62.0
++google-genai==2.30.0
++h11==0.16.0
++httpcore==1.0.9
++httpx==0.28.1
++idna==3.20
++iniconfig==2.3.1
++markdown-it-py==4.2.0
++mdurl==0.1.2
++networkx==3.7
++packaging==26.3
++pluggy==1.6.0
++pyasn1==0.6.4
++pyasn1_modules==0.4.2
++pycparser==3.11
++pydantic==2.14.1
++pydantic_core==2.50.1
++Pygments==2.21.0
++pytest==9.1.1
++requests==2.34.2
++rich==15.0.0
++sniffio==1.3.1
++tenacity==9.1.4
++typing-inspection==0.4.4
++typing_extensions==4.16.0
++urllib3==2.8.0
++websockets==16.1.1
+Binary files /tmp/orig/ChangeEcho/requirements.txt and ChangeEcho/requirements.txt differ
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/scripts/run_demo_benchmark.py ChangeEcho/scripts/run_demo_benchmark.py
+--- /tmp/orig/ChangeEcho/scripts/run_demo_benchmark.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/scripts/run_demo_benchmark.py	2026-10-25 16:20:31.765767720 +0000
+@@ -0,0 +1,35 @@
++"""Run the offline ChangeEcho benchmark on the bundled demo project and show where the report is.
++
++    python scripts/run_demo_benchmark.py                 # ~10-20 seconds, no network, no Docker
++    python scripts/run_demo_benchmark.py --max-mutants 40 --out out/quick
++
++Any other argument is passed through to ``python -m src.benchmark.cli run`` (for example ``--semantic gemini``).
++"""
++import argparse
++import subprocess
++import sys
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def main(argv=None) -> int:
++    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    parser.add_argument("--out", default=str(ROOT / "out" / "shop_demo"))
++    parser.add_argument("--max-mutants", default="80")
++    args, passthrough = parser.parse_known_args(argv)
++    out = Path(args.out).resolve()
++    command = [
++        sys.executable, "-m", "src.benchmark.cli", "run",
++        "--project", str(ROOT / "examples" / "shop_demo"), "--src", "shop",
++        "--out", str(out), "--max-mutants", str(args.max_mutants), "--workers", "2",
++        *passthrough,
++    ]
++    code = subprocess.call(command, cwd=ROOT)
++    if code == 0:
++        print(f"\nReport written to: {out / 'report.md'}\nRaw per-mutant results: {out / 'results.json'}")
++    return code
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/benchmark/__init__.py ChangeEcho/src/benchmark/__init__.py
+--- /tmp/orig/ChangeEcho/src/benchmark/__init__.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/src/benchmark/__init__.py	2026-10-25 08:08:06.885643353 +0000
+@@ -0,0 +1,10 @@
++"""Mutation-based benchmark harness for evaluating test-selection strategies.
++
++Pipeline:
++  1. ``mutator``  - enumerate single-token mutations in a project's source files.
++  2. ``runner``   - run the full pytest suite on the baseline and on every mutant
++                    (ground truth = tests that pass on baseline and fail on mutant).
++  3. ``signals``  - compute dependency / trace / semantic signals for each mutant
++                    using only information available *before* running tests on it.
++  4. ``strategies`` + ``metrics`` - rank tests per strategy, score against ground truth.
++"""
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/benchmark/cli.py ChangeEcho/src/benchmark/cli.py
+--- /tmp/orig/ChangeEcho/src/benchmark/cli.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/src/benchmark/cli.py	2026-10-25 08:34:35.616674200 +0000
+@@ -0,0 +1,241 @@
++"""Command line entry point:  python -m src.benchmark.cli {build,evaluate,run} ..."""
++from __future__ import annotations
++
++import argparse
++import json
++import sys
++import time
++import zlib
++from concurrent.futures import ThreadPoolExecutor, as_completed
++from pathlib import Path
++from typing import Dict, List, Optional
++
++REPO_ROOT = Path(__file__).resolve().parents[2]
++if str(REPO_ROOT) not in sys.path:
++    sys.path.insert(0, str(REPO_ROOT))
++
++from src.benchmark import mutator, runner  # noqa: E402
++
++
++# ----------------------------------------------------------------------------- build
++def _run_mutant(idx: int, site, baseline_dir: Path, work_root: Path, timeout: float, python: str, baseline_tests: Dict):
++    src_file = baseline_dir / site.file
++    original = src_file.read_text(encoding="utf-8")
++    mutated = mutator.apply_site(original, site)
++    diff = mutator.make_diff(site.file, original, mutated)
++    work = work_root / f"m{idx:04d}"
++    try:
++        runner.copy_project(baseline_dir, work)
++        (work / site.file).write_text(mutated, encoding="utf-8")
++        run = runner.run_suite(work, timeout=timeout, python=python, trace="none")
++    finally:
++        runner.shutil.rmtree(work, ignore_errors=True)
++    rec = {"id": f"m{idx:04d}", "site": site.to_dict(), "diff": diff, "wall_seconds": round(run.wall_seconds, 2)}
++    if run.status != "ok":
++        rec.update(status=run.status, failing=[])
++    elif not run.tests:
++        rec.update(status="invalid", failing=[])      # e.g. syntax/collection error wiped the run
++    else:
++        failing = sorted(
++            t for t, b in baseline_tests.items()
++            if b["outcome"] == "passed" and run.tests.get(t, {}).get("outcome") in ("failed", "error")
++        )
++        rec.update(status="killed" if failing else "survived", failing=failing)
++    return rec
++
++
++def _baseline_runs(baseline_dir: Path, a):
++    """Untraced run (outcomes + honest durations) and traced run (function + line coverage)."""
++    base = runner.run_suite(baseline_dir, timeout=a.baseline_timeout, python=a.python, trace="none")
++    if base.status != "ok":
++        raise SystemExit(f"[build] baseline run failed: {base.status}\n{base.tail}")
++    traced = runner.run_suite(baseline_dir, timeout=a.baseline_timeout * 3, python=a.python, trace="lines")
++    if traced.status != "ok":
++        raise SystemExit(f"[build] traced baseline run failed: {traced.status}\n{traced.tail}")
++    return base, dict(base.tests), traced
++
++
++def cmd_rebaseline(a) -> None:
++    """Refresh baseline outcomes/durations/traces/line coverage of an existing dataset (mutant ground truth is kept)."""
++    out = Path(a.out).resolve()
++    path = out / "dataset.json"
++    ds = json.loads(path.read_text(encoding="utf-8"))
++    base, outcomes, traced = _baseline_runs(out / "baseline", a)
++    before = {t for t, v in ds["baseline_tests"].items() if v["outcome"] == "passed"}
++    after = {t for t, v in outcomes.items() if v["outcome"] == "passed"}
++    if before != after:
++        print(f"[rebaseline] WARNING: passing set changed ({len(before ^ after)} tests differ) - flaky tests? "
++              f"Ground truth for affected mutants may be unreliable.")
++    ds.update(baseline_tests=outcomes, baseline_traces=traced.traces, baseline_lines=traced.lines,
++              baseline_wall_seconds=base.wall_seconds)
++    path.write_text(json.dumps(ds, indent=1), encoding="utf-8")
++    print(f"[rebaseline] updated {path}: {len(after)} passing tests, line coverage for {len(traced.lines)} tests")
++
++
++def cmd_build(a) -> Path:
++    out = Path(a.out).resolve()
++    out.mkdir(parents=True, exist_ok=True)
++    project = Path(a.project).resolve()
++    baseline_dir = out / "baseline"
++    runner.copy_project(project, baseline_dir)
++    print(f"[build] baseline copied to {baseline_dir}")
++
++    base, outcomes, traced = _baseline_runs(baseline_dir, a)
++    passed = [t for t, v in outcomes.items() if v["outcome"] == "passed"]
++    print(f"[build] baseline: {len(outcomes)} tests, {len(passed)} passed, {base.wall_seconds:.1f}s untraced "
++          f"({traced.wall_seconds:.1f}s with line tracing)")
++    if len(passed) < 5:
++        raise SystemExit("[build] fewer than 5 passing baseline tests - not enough to rank.")
++
++    sites = mutator.collect_sites(baseline_dir, a.src)
++    print(f"[build] {len(sites)} mutation sites; sampling {a.max_mutants} (seed={a.seed})")
++    picks = mutator.sample_sites(sites, a.max_mutants, a.seed)
++    timeout = max(30.0, a.timeout_factor * base.wall_seconds)
++    work_root = out / "_work"
++    work_root.mkdir(exist_ok=True)
++
++    records: List[Dict] = []
++    t0 = time.time()
++    with ThreadPoolExecutor(max_workers=a.workers) as ex:
++        futs = [ex.submit(_run_mutant, i, s, baseline_dir, work_root, timeout, a.python, outcomes) for i, s in enumerate(picks)]
++        for n, f in enumerate(as_completed(futs), 1):
++            records.append(f.result())
++            if n % 5 == 0 or n == len(futs):
++                k = sum(1 for r in records if r["status"] == "killed")
++                print(f"[build] {n}/{len(futs)} mutants run, {k} killed ({time.time() - t0:.0f}s)")
++    runner.shutil.rmtree(work_root, ignore_errors=True)
++    records.sort(key=lambda r: r["id"])
++
++    dataset = {
++        "project": str(project), "src": a.src, "seed": a.seed,
++        "baseline_wall_seconds": base.wall_seconds,
++        "baseline_tests": outcomes, "baseline_traces": traced.traces, "baseline_lines": traced.lines,
++        "mutants": records,
++    }
++    (out / "dataset.json").write_text(json.dumps(dataset, indent=1), encoding="utf-8")
++    print(f"[build] wrote {out / 'dataset.json'}")
++    return out
++
++
++# ----------------------------------------------------------------------------- evaluate
++def cmd_evaluate(a) -> Dict:
++    from src.benchmark import metrics as M
++    from src.benchmark import signals as S
++    from src.benchmark.strategies import DIVERSIFIED, PROPOSED, STRATEGIES, Signals, rank
++    from src.test_selector import prefix_within_time
++    from src.dependency_analyzer import DependencyAnalyzer
++
++    out = Path(a.out).resolve()
++    ds = json.loads((out / "dataset.json").read_text(encoding="utf-8"))
++    baseline_dir = out / "baseline"
++    pool = [t for t, v in ds["baseline_tests"].items() if v["outcome"] == "passed"]
++    index = S.build_test_index(baseline_dir, pool)
++    dep = DependencyAnalyzer(root_dir=str(baseline_dir))
++    dep.build_call_graph()
++    if not dep.nodes:
++        raise SystemExit("[evaluate] dependency analyzer found no functions in the baseline project.")
++
++    sem_scorer = {"lexical": S.LexicalSemanticScorer, "gemini": S.GeminiSemanticScorer}[a.semantic]()
++    legacy_scorer = S.LegacyNameHeuristicScorer()
++    killed = [m for m in ds["mutants"] if m["status"] == "killed"]
++    if not killed:
++        raise SystemExit("[evaluate] no killed mutants - the test suite detected none of the mutations.")
++
++    if not ds.get("baseline_lines"):
++        raise SystemExit("[evaluate] dataset has no line coverage - run: python -m src.benchmark.cli rebaseline --out OUT")
++    durations = {t: float(ds["baseline_tests"][t].get("duration", 0.0)) for t in pool}
++    total_time = sum(durations.values())
++    specs = [s.strip() for s in a.budgets.split(",")]
++    count_specs = [x for x in specs if not x.endswith("%t")]
++    time_specs = [x for x in specs if x.endswith("%t")]
++    budgets = M.resolve_budgets(count_specs, len(pool))
++    per_mut: Dict[str, Dict[str, Dict[str, float]]] = {name: {} for name in STRATEGIES}
++
++    for m in killed:
++        ctx = S.analyze_change(baseline_dir, m["diff"], dep)
++        fn_trace = S.trace_scores(ds["baseline_traces"], ctx, pool)
++        sig = Signals(
++            tests=pool,
++            dep=S.dependency_scores(index, ctx),
++            trace=fn_trace,
++            line=S.line_scores(ds["baseline_lines"], ctx, pool, fn_trace),
++            sem=sem_scorer.score(index, ctx),
++            legacy=legacy_scorer.score(index, ctx),
++            durations=durations,
++        )
++        failing = set(m["failing"]) & set(pool)
++        for name, fn in STRATEGIES.items():
++            scores = fn(sig)
++            runs = []
++            for r in range(a.repeats):
++                ranking = rank(scores, seed=zlib.crc32(f"{m['id']}:{r}".encode()), diversify=name in DIVERSIFIED)
++                bl = list(budgets)
++                extra: Dict[str, float] = {}
++                for ts in time_specs:                       # runtime budget: ranked prefix within X% of suite time
++                    k = len(prefix_within_time(ranking, durations, total_time * int(ts[:-2]) / 100.0))
++                    bl.append((ts, k))
++                    extra[f"k@{ts}"] = float(k)
++                met = M.metrics_for(ranking, failing, bl)
++                met.update(extra)
++                runs.append(met)
++            per_mut[name][m["id"]] = {k: M.mean([r[k] for r in runs]) for k in runs[0]}
++
++    results = {
++        "project": ds["project"], "seed": ds["seed"], "semantic_scorer": sem_scorer.name,
++        "n_tests": len(ds["baseline_tests"]), "n_pool": len(pool),
++        "mutants": {s: sum(1 for m in ds["mutants"] if m["status"] == s) for s in ("killed", "survived", "timeout", "invalid", "crash")},
++        "budgets": [b[0] for b in budgets] + time_specs,
++        "budget_k": {**dict(budgets), **{t: "runtime" for t in time_specs}},
++        "suite_seconds": round(total_time, 2),
++        "per_mutant": per_mut,
++        "kinds": {m["id"]: m["site"]["kind"] for m in killed},
++        "failing_counts": {m["id"]: len(m["failing"]) for m in killed},
++    }
++    (out / "results.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
++    from src.benchmark.report import write_markdown
++    md = write_markdown(results, PROPOSED, out / "report.md")
++    print(md)
++    return results
++
++
++def main(argv: Optional[List[str]] = None) -> None:
++    p = argparse.ArgumentParser(prog="changeecho-benchmark")
++    sub = p.add_subparsers(dest="cmd", required=True)
++
++    def common_build(sp):
++        sp.add_argument("--project", required=True, help="project root containing the pytest suite")
++        sp.add_argument("--src", action="append", required=True, help="source dir/file (relative to project) to mutate; repeatable")
++        sp.add_argument("--out", required=True)
++        sp.add_argument("--max-mutants", type=int, default=60)
++        sp.add_argument("--seed", type=int, default=1)
++        sp.add_argument("--workers", type=int, default=4)
++        sp.add_argument("--python", default=sys.executable, help="interpreter that has the project's test deps")
++        sp.add_argument("--baseline-timeout", type=float, default=900)
++        sp.add_argument("--timeout-factor", type=float, default=5.0)
++
++    def common_eval(sp):
++        sp.add_argument("--budgets", default="1,3,5,10%,5%t,10%t", help="counts, percents of suite size (10%%), or runtime percents (5%%t)")
++        sp.add_argument("--repeats", type=int, default=10, help="tie-break draws averaged per mutant")
++        sp.add_argument("--semantic", choices=["lexical", "gemini"], default="lexical")
++
++    rb = sub.add_parser("rebaseline", help="refresh baseline traces/line coverage of an existing dataset")
++    rb.add_argument("--out", required=True)
++    rb.add_argument("--python", default=sys.executable)
++    rb.add_argument("--baseline-timeout", type=float, default=900)
++    b = sub.add_parser("build"); common_build(b)
++    e = sub.add_parser("evaluate"); e.add_argument("--out", required=True); common_eval(e)
++    r = sub.add_parser("run"); common_build(r); common_eval(r)
++    a = p.parse_args(argv)
++    if a.cmd == "rebaseline":
++        cmd_rebaseline(a)
++    elif a.cmd == "build":
++        cmd_build(a)
++    elif a.cmd == "evaluate":
++        cmd_evaluate(a)
++    else:
++        cmd_build(a)
++        cmd_evaluate(a)
++
++
++if __name__ == "__main__":
++    main()
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/benchmark/metrics.py ChangeEcho/src/benchmark/metrics.py
+--- /tmp/orig/ChangeEcho/src/benchmark/metrics.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/src/benchmark/metrics.py	2026-10-25 08:09:42.008968118 +0000
+@@ -0,0 +1,64 @@
++"""Ranking metrics and bootstrap confidence intervals."""
++from __future__ import annotations
++
++import random
++from typing import Dict, List, Sequence, Set, Tuple
++
++
++def first_fail_position(ranking: Sequence[str], failing: Set[str]) -> int:
++    for i, t in enumerate(ranking, 1):
++        if t in failing:
++            return i
++    return len(ranking) + 1
++
++
++def resolve_budgets(specs: Sequence[str], n: int) -> List[Tuple[str, int]]:
++    """'3' -> ('3', 3); '10%' -> ('10%', ceil(0.10*n)), never below 1 or above n."""
++    out = []
++    for sp in specs:
++        sp = str(sp).strip()
++        k = -(-int(sp[:-1]) * n // 100) if sp.endswith("%") else int(sp)
++        out.append((sp, max(1, min(k, n))))
++    return out
++
++
++def metrics_for(ranking: Sequence[str], failing: Set[str], budgets: Sequence[Tuple[str, int]]) -> Dict[str, float]:
++    n = len(ranking)
++    pos = first_fail_position(ranking, failing)
++    out: Dict[str, float] = {
++        "apfd": (1.0 - pos / n + 1.0 / (2 * n)) if pos <= n else 0.0,
++        "first_fail_rank": float(pos if pos <= n else n + 1),
++    }
++    for label, k in budgets:
++        kk = min(k, n)
++        hits = len(failing.intersection(ranking[:kk]))
++        out[f"detect@{label}"] = 1.0 if hits > 0 else 0.0
++        out[f"recall@{label}"] = hits / len(failing) if failing else 0.0
++        out[f"precision@{label}"] = hits / kk if kk else 0.0
++    return out
++
++
++def mean(xs: Sequence[float]) -> float:
++    return sum(xs) / len(xs) if xs else 0.0
++
++
++def bootstrap_ci(xs: Sequence[float], iters: int = 2000, seed: int = 0, alpha: float = 0.05) -> Tuple[float, float]:
++    if not xs:
++        return (0.0, 0.0)
++    rng = random.Random(seed)
++    n = len(xs)
++    means = sorted(mean([xs[rng.randrange(n)] for _ in range(n)]) for _ in range(iters))
++    return (means[int(alpha / 2 * iters)], means[int((1 - alpha / 2) * iters) - 1])
++
++
++def paired_diff_ci(a: Sequence[float], b: Sequence[float], iters: int = 2000, seed: int = 0) -> Tuple[float, float, float]:
++    """Mean paired difference (a-b) with bootstrap 95% CI."""
++    d = [x - y for x, y in zip(a, b)]
++    lo, hi = bootstrap_ci(d, iters, seed)
++    return mean(d), lo, hi
++
++
++def win_tie_loss(a: Sequence[float], b: Sequence[float], eps: float = 1e-9) -> Tuple[int, int, int]:
++    w = sum(1 for x, y in zip(a, b) if x > y + eps)
++    l = sum(1 for x, y in zip(a, b) if y > x + eps)
++    return w, len(a) - w - l, l
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/benchmark/mutator.py ChangeEcho/src/benchmark/mutator.py
+--- /tmp/orig/ChangeEcho/src/benchmark/mutator.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/src/benchmark/mutator.py	2026-10-25 08:08:06.886732662 +0000
+@@ -0,0 +1,223 @@
++"""Single-token, single-line source mutations applied textually.
++
++Mutations are applied to the raw source text (not via ``ast.unparse``) so the
++resulting unified diff touches exactly one line, like a real small code change.
++"""
++from __future__ import annotations
++
++import ast
++import difflib
++import random
++import re
++from dataclasses import dataclass, asdict
++from pathlib import Path
++from typing import Dict, List, Optional, Sequence
++
++_ORDER_SWAP = {ast.GtE: (">=", ">"), ast.Gt: (">", ">="), ast.LtE: ("<=", "<"), ast.Lt: ("<", "<=")}
++_EQ_SWAP = {ast.Eq: ("==", "!="), ast.NotEq: ("!=", "==")}
++_ARITH_SWAP = {
++    ast.Add: ("+", "-"),
++    ast.Sub: ("-", "+"),
++    ast.Mult: ("*", "+"),
++    ast.Div: ("/", "*"),
++    ast.FloorDiv: ("//", "/"),
++}
++
++
++@dataclass
++class MutationSite:
++    file: str          # path relative to project root (posix)
++    line: int          # 1-based
++    col_start: int     # byte offset in the line
++    col_end: int
++    original: str
++    replacement: str
++    kind: str          # comparison_boundary | comparison_negation | arithmetic | boolean_logic | negation_removal | constant
++    function: str      # enclosing function (qualified by class when applicable)
++
++    def describe(self) -> str:
++        return f"{self.file}:{self.line} {self.kind}: {self.original!r} -> {self.replacement!r} in {self.function or '<module>'}"
++
++    def to_dict(self) -> Dict:
++        return asdict(self)
++
++
++class _SiteCollector(ast.NodeVisitor):
++    def __init__(self, rel_path: str, lines: List[bytes]):
++        self.rel = rel_path
++        self.lines = lines
++        self.sites: List[MutationSite] = []
++        self.scope: List[str] = []
++
++    # -- scope tracking -------------------------------------------------
++    def _scoped(self, node, name):
++        self.scope.append(name)
++        self.generic_visit(node)
++        self.scope.pop()
++
++    def visit_ClassDef(self, node):
++        self._scoped(node, node.name)
++
++    def visit_FunctionDef(self, node):
++        self._scoped(node, node.name)
++
++    visit_AsyncFunctionDef = visit_FunctionDef
++
++    # -- helpers --------------------------------------------------------
++    def _func(self) -> str:
++        return ".".join(self.scope)
++
++    def _in_test_scope(self) -> bool:
++        return any(s.startswith("test_") or s.startswith("Test") for s in self.scope)
++
++    def _add(self, line, c0, c1, original, replacement, kind):
++        if self._in_test_scope():
++            return
++        self.sites.append(MutationSite(self.rel, line, c0, c1, original, replacement, kind, self._func()))
++
++    def _between(self, left, right, token: str, kind: str, replacement: str, word: bool = False):
++        """Locate ``token`` on the single line between two operand nodes."""
++        if left.end_lineno != right.lineno:
++            return
++        line = self.lines[left.end_lineno - 1]
++        c0, c1 = left.end_col_offset, right.col_offset
++        seg = line[c0:c1].decode("utf-8", "replace")
++        if "#" in seg:
++            return
++        if word:
++            m = re.search(rf"\b{re.escape(token)}\b", seg)
++            pos = m.start() if m else -1
++        else:
++            pos = seg.find(token)
++        if pos < 0:
++            return
++        start = c0 + len(seg[:pos].encode("utf-8"))
++        self._add(left.end_lineno, start, start + len(token.encode()), token, replacement, kind)
++
++    # -- mutation operators --------------------------------------------
++    def visit_Compare(self, node):
++        left = node.left
++        for op, comp in zip(node.ops, node.comparators):
++            if type(op) in _ORDER_SWAP:
++                tok, rep = _ORDER_SWAP[type(op)]
++                self._between(left, comp, tok, "comparison_boundary", rep)
++            elif type(op) in _EQ_SWAP:
++                tok, rep = _EQ_SWAP[type(op)]
++                self._between(left, comp, tok, "comparison_negation", rep)
++            left = comp
++        self.generic_visit(node)
++
++    def visit_BinOp(self, node):
++        if type(node.op) in _ARITH_SWAP:
++            tok, rep = _ARITH_SWAP[type(node.op)]
++            # skip string/bytes formatting & concatenation-looking constants
++            if not any(isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)) for n in (node.left, node.right)):
++                self._between(node.left, node.right, tok, "arithmetic", rep)
++        self.generic_visit(node)
++
++    def visit_BoolOp(self, node):
++        tok, rep = ("and", "or") if isinstance(node.op, ast.And) else ("or", "and")
++        self._between(node.values[0], node.values[1], tok, "boolean_logic", rep, word=True)
++        self.generic_visit(node)
++
++    def visit_UnaryOp(self, node):
++        if isinstance(node.op, ast.Not) and node.lineno == node.operand.lineno:
++            seg = self.lines[node.lineno - 1][node.col_offset:node.operand.col_offset].decode("utf-8", "replace")
++            if seg.strip() == "not":
++                self._add(node.lineno, node.col_offset, node.operand.col_offset, seg, "", "negation_removal")
++        self.generic_visit(node)
++
++    def visit_Constant(self, node):
++        if node.lineno != node.end_lineno:
++            return
++        v = node.value
++        if isinstance(v, bool):
++            self._add(node.lineno, node.col_offset, node.end_col_offset, str(v), str(not v), "constant")
++        elif isinstance(v, int) and abs(v) < 10**6:
++            self._add(node.lineno, node.col_offset, node.end_col_offset, str(v), str(v + 1), "constant")
++
++
++def enumerate_sites(source: str, rel_path: str) -> List[MutationSite]:
++    try:
++        tree = ast.parse(source)
++    except SyntaxError:
++        return []
++    lines = source.encode("utf-8").splitlines(keepends=False)
++    collector = _SiteCollector(rel_path, lines)
++    collector.visit(tree)
++    # verify the located text really matches (guards against odd formatting)
++    good = []
++    for s in collector.sites:
++        text = lines[s.line - 1][s.col_start:s.col_end].decode("utf-8", "replace")
++        if s.kind == "constant":
++            ok = text == s.original
++        elif s.kind == "negation_removal":
++            ok = text.strip() == "not"
++        else:
++            ok = text == s.original
++        if ok:
++            good.append(s)
++    return good
++
++
++def apply_site(source: str, site: MutationSite) -> str:
++    raw = source.encode("utf-8").split(b"\n")
++    line = raw[site.line - 1]
++    raw[site.line - 1] = line[:site.col_start] + site.replacement.encode() + line[site.col_end:]
++    return b"\n".join(raw).decode("utf-8")
++
++
++def make_diff(rel_path: str, original: str, mutated: str) -> str:
++    body = "".join(
++        difflib.unified_diff(
++            original.splitlines(keepends=True),
++            mutated.splitlines(keepends=True),
++            fromfile=f"a/{rel_path}",
++            tofile=f"b/{rel_path}",
++            n=3,
++        )
++    )
++    return f"diff --git a/{rel_path} b/{rel_path}\n{body}"
++
++
++def collect_sites(project_root: Path, src_paths: Sequence[str]) -> List[MutationSite]:
++    """All mutation sites in non-test Python files under ``src_paths`` (files or dirs)."""
++    sites: List[MutationSite] = []
++    files: List[Path] = []
++    for rel in src_paths:
++        p = (project_root / rel)
++        if p.is_file():
++            files.append(p)
++        else:
++            files.extend(sorted(p.rglob("*.py")))
++    for f in files:
++        rel = f.relative_to(project_root).as_posix()
++        parts = rel.split("/")
++        if any(x in ("tests", "test", "testing", "docs", "examples", "benchmarks") for x in parts[:-1]):
++            continue
++        name = parts[-1]
++        if name.startswith("test_") or name.endswith("_test.py") or name in ("conftest.py", "setup.py"):
++            continue
++        try:
++            text = f.read_text(encoding="utf-8")
++        except (UnicodeDecodeError, OSError):
++            continue
++        sites.extend(enumerate_sites(text, rel))
++    return sites
++
++
++def sample_sites(sites: List[MutationSite], n: int, seed: int) -> List[MutationSite]:
++    """Seeded sample, round-robin across mutation kinds so no operator dominates."""
++    rng = random.Random(seed)
++    by_kind: Dict[str, List[MutationSite]] = {}
++    for s in sites:
++        by_kind.setdefault(s.kind, []).append(s)
++    for lst in by_kind.values():
++        rng.shuffle(lst)
++    out: List[MutationSite] = []
++    kinds = sorted(by_kind)
++    while len(out) < n and any(by_kind.values()):
++        for k in kinds:
++            if by_kind[k] and len(out) < n:
++                out.append(by_kind[k].pop())
++    return out
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/benchmark/probe_plugin.py ChangeEcho/src/benchmark/probe_plugin.py
+--- /tmp/orig/ChangeEcho/src/benchmark/probe_plugin.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/src/benchmark/probe_plugin.py	2026-10-25 08:33:28.770135090 +0000
+@@ -0,0 +1,126 @@
++"""pytest plugin: record per-test outcome, duration and executed project functions.
++
++Activated with ``-p probe_plugin``; configured through environment variables:
++  CE_PROBE_ROOT  project root (only code under it is traced)
++  CE_PROBE_OUT   path of the JSON file to write
++  CE_PROBE_TRACE "none" (outcomes/durations only, fastest), "calls" (+ executed functions)
++                 or "lines" (+ executed line numbers per file; default)
++Traced functions are recorded as ``<relative/path.py>::<qualname>``; executed lines as
++``{relative/path.py: [[first, last], ...]}`` (inclusive ranges).
++"""
++import json
++import os
++import sys
++
++import pytest
++
++_ROOT = os.path.realpath(os.environ.get("CE_PROBE_ROOT", os.getcwd()))
++_OUT = os.environ.get("CE_PROBE_OUT", "")
++_SKIP_DIRS = {"tests", "test", "testing", ".venv", "venv", "site-packages", "__pycache__", ".git", "build"}
++
++_MODE = os.environ.get("CE_PROBE_TRACE", "lines")
++
++_tests = {}
++_traces = {}
++_lines = {}
++_current = {"id": None, "calls": None, "lines": None}
++_file_cache = {}
++
++
++def _relevant(filename):
++    hit = _file_cache.get(filename)
++    if hit is not None:
++        return hit
++    rel = None
++    if filename.startswith("<"):  # <frozen os>, <string>, ...
++        _file_cache[filename] = ""
++        return ""
++    real = os.path.realpath(filename)
++    if real.startswith(_ROOT + os.sep):
++        rel = os.path.relpath(real, _ROOT).replace(os.sep, "/")
++        parts = rel.split("/")
++        base = parts[-1]
++        if (set(parts[:-1]) & _SKIP_DIRS) or base.startswith("test_") or base.endswith("_test.py") or base == "conftest.py":
++            rel = None
++    _file_cache[filename] = rel or ""
++    return rel or ""
++
++
++def _global_trace(frame, event, arg):
++    """sys.settrace hook: record the function and (in lines mode) each executed line."""
++    if event != "call":
++        return None
++    code = frame.f_code
++    rel = _relevant(code.co_filename)
++    if not rel:
++        return None                      # no line tracing for stdlib / third-party / test code
++    _current["calls"].add(f"{rel}::{getattr(code, 'co_qualname', code.co_name)}")
++    if _MODE != "lines":
++        return None
++    seen = _current["lines"].setdefault(rel, set())
++    seen.add(frame.f_lineno)
++
++    def _local(frame, event, arg):
++        if event == "line":
++            seen.add(frame.f_lineno)
++        return _local
++
++    return _local
++
++
++def _ranges(nums):
++    out, start, prev = [], None, None
++    for n in sorted(nums):
++        if start is None:
++            start = prev = n
++        elif n == prev + 1:
++            prev = n
++        else:
++            out.append([start, prev])
++            start = prev = n
++    if start is not None:
++        out.append([start, prev])
++    return out
++
++
++@pytest.hookimpl(wrapper=True)
++def pytest_runtest_protocol(item, nextitem):
++    if _MODE == "none":
++        return (yield)
++    _current["id"] = item.nodeid
++    _current["calls"] = set()
++    _current["lines"] = {}
++    sys.settrace(_global_trace)
++    try:
++        return (yield)
++    finally:
++        sys.settrace(None)
++        _traces[item.nodeid] = sorted(_current["calls"])
++        if _MODE == "lines":
++            _lines[item.nodeid] = {f: _ranges(v) for f, v in _current["lines"].items()}
++        _current["id"] = None
++
++
++def pytest_runtest_logreport(report):
++    rec = _tests.setdefault(report.nodeid, {"outcome": "passed", "duration": 0.0})
++    rec["duration"] += float(getattr(report, "duration", 0.0) or 0.0)
++    if report.when == "setup" and report.failed:
++        rec["outcome"] = "error"
++    elif report.when == "setup" and report.skipped:
++        rec["outcome"] = "skipped"
++    elif report.when == "call":
++        if report.failed:
++            rec["outcome"] = "failed"
++        elif report.skipped:
++            rec["outcome"] = "skipped"
++        # xfail reports arrive as skipped/passed with wasxfail; treat as skipped
++        if hasattr(report, "wasxfail"):
++            rec["outcome"] = "skipped"
++    elif report.when == "teardown" and report.failed and rec["outcome"] == "passed":
++        rec["outcome"] = "error"
++
++
++def pytest_sessionfinish(session, exitstatus):
++    if _OUT:
++        with open(_OUT, "w", encoding="utf-8") as f:
++            json.dump({"tests": _tests, "traces": _traces, "lines": _lines, "exit": int(exitstatus)}, f)
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/benchmark/report.py ChangeEcho/src/benchmark/report.py
+--- /tmp/orig/ChangeEcho/src/benchmark/report.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/src/benchmark/report.py	2026-10-25 08:34:35.617159157 +0000
+@@ -0,0 +1,100 @@
++"""Markdown report with confidence intervals and paired comparisons."""
++from __future__ import annotations
++
++from collections import defaultdict
++from pathlib import Path
++from typing import Dict, List
++
++from src.benchmark import metrics as M
++
++
++def _col(results: Dict, strat: str, key: str) -> List[float]:
++    ids = sorted(results["per_mutant"][strat])
++    return [results["per_mutant"][strat][i][key] for i in ids]
++
++
++def write_markdown(results: Dict, proposed: str, path: Path) -> str:
++    strategies = list(results["per_mutant"])
++    budgets: List[str] = results["budgets"]
++    kmap = results["budget_k"]
++    n = len(next(iter(results["per_mutant"].values())))
++    L: List[str] = []
++    L.append("# ChangeEcho benchmark report\n")
++    L.append(f"- Project: `{results['project']}`  |  seed {results['seed']}  |  semantic signal: **{results['semantic_scorer']}**")
++    L.append(f"- Test pool: {results['n_pool']} baseline-passing tests (of {results['n_tests']}); full-suite runtime {results.get('suite_seconds', '?')}s")
++    mu = results["mutants"]
++    L.append(f"- Mutants: **{mu['killed']} killed** (used for ranking), {mu['survived']} survived "
++             f"(equivalent or untested - excluded), {mu['timeout']} timed out, {mu['invalid']+mu['crash']} invalid")
++    fc = list(results["failing_counts"].values())
++    L.append(f"- Failing tests per killed mutant: median {sorted(fc)[len(fc)//2]}, max {max(fc)}")
++    L.append("- Ground truth = tests that pass on baseline and fail/error on the mutant (full suite run). "
++             "Selection uses only baseline traces + the diff, never mutant results.\n")
++
++    L.append("## Detection rate at a fixed test budget (mean, 95% bootstrap CI)\n")
++    L.append("`detect@k` = share of mutants whose regression is caught by at least one of the top-k ranked tests.\n")
++    def _label(b):
++        return f"detect@{b} ({'mean k shown' if kmap[b] == 'runtime' else 'k=' + str(kmap[b])})"
++    head = "| Strategy | " + " | ".join(_label(b) for b in budgets) + " | APFD | median first-fail rank |"
++    L.append(head)
++    L.append("|" + "---|" * (len(budgets) + 3))
++    for s in strategies:
++        cells = []
++        for b in budgets:
++            xs = _col(results, s, f"detect@{b}")
++            lo, hi = M.bootstrap_ci(xs)
++            cell = f"{M.mean(xs):.2f} [{lo:.2f}, {hi:.2f}]"
++            if kmap[b] == "runtime":
++                cell += f" (k̄={M.mean(_col(results, s, f'k@{b}')):.0f})"
++            cells.append(cell)
++        ap = _col(results, s, "apfd")
++        lo, hi = M.bootstrap_ci(ap)
++        ranks = sorted(_col(results, s, "first_fail_rank"))
++        bold = "**" if s == proposed else ""
++        L.append(f"| {bold}{s.strip()}{bold} | " + " | ".join(cells) + f" | {M.mean(ap):.3f} [{lo:.3f}, {hi:.3f}] | {ranks[len(ranks)//2]:.1f} |")
++
++    cnt = [b for b in budgets if kmap[b] != "runtime"]
++    L.append("\n## Regressions found per test executed (precision@k)\n")
++    L.append("| Strategy | " + " | ".join(f"@{b}" for b in cnt) + " |")
++    L.append("|" + "---|" * (len(cnt) + 1))
++    for s in strategies:
++        L.append(f"| {s.strip()} | " + " | ".join(f"{M.mean(_col(results, s, f'precision@{b}')):.3f}" for b in cnt) + " |")
++
++    primary = next((b for b in budgets if kmap[b] != "runtime" and not b.endswith("%")), budgets[0])
++    primary = "3" if "3" in budgets else primary
++    L.append(f"\n## ChangeEcho vs each baseline (paired over the same {n} mutants)\n")
++    L.append(f"Positive difference = ChangeEcho better. W/T/L counted on detect@{primary}.\n")
++    L.append(f"| Baseline | ΔAPFD [95% CI] | Δdetect@{primary} [95% CI] | W/T/L |")
++    L.append("|---|---|---|---|")
++    pa, pd = _col(results, proposed, "apfd"), _col(results, proposed, f"detect@{primary}")
++    for s in strategies:
++        if s == proposed:
++            continue
++        da, la, ha = M.paired_diff_ci(pa, _col(results, s, "apfd"))
++        dd, ld, hd = M.paired_diff_ci(pd, _col(results, s, f"detect@{primary}"))
++        w, t, l = M.win_tie_loss(pd, _col(results, s, f"detect@{primary}"))
++        sig = lambda lo, hi: " *" if lo > 0 or hi < 0 else ""
++        L.append(f"| {s.strip()} | {da:+.3f} [{la:+.3f}, {ha:+.3f}]{sig(la, ha)} | {dd:+.3f} [{ld:+.3f}, {hd:+.3f}]{sig(ld, hd)} | {w}/{t}/{l} |")
++    L.append("\n`*` = 95% CI excludes zero.\n")
++
++    L.append(f"## Detect@{primary} by mutation kind\n")
++    by_kind: Dict[str, List[str]] = defaultdict(list)
++    for mid, kind in results["kinds"].items():
++        by_kind[kind].append(mid)
++    kinds = sorted(by_kind)
++    L.append("| Strategy | " + " | ".join(f"{k} (n={len(by_kind[k])})" for k in kinds) + " |")
++    L.append("|" + "---|" * (len(kinds) + 1))
++    for s in strategies:
++        row = []
++        for k in kinds:
++            vals = [results["per_mutant"][s][i][f"detect@{primary}"] for i in by_kind[k]]
++            row.append(f"{M.mean(vals):.2f}")
++        L.append(f"| {s.strip()} | " + " | ".join(row) + " |")
++
++    L.append("\n## Caveats\n")
++    L.append("- Mutants are synthetic single-token changes; they approximate but are not real regressions.")
++    L.append("- The semantic signal here is an offline lexical proxy, not an LLM. v2 weights were not tuned on this data (same 0.30/0.35/0.35 as v1). Re-run with `--semantic gemini` for the GenAI claim.")
++    L.append("- 'Legacy name heuristic' keyword-matches test names; any strength it shows on a benchmark designed around those names is leakage, not generalisation.")
++    L.append("- Results come from one project; conclusions need several projects (see roadmap).")
++    text = "\n".join(L) + "\n"
++    Path(path).write_text(text, encoding="utf-8")
++    return text
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/benchmark/runner.py ChangeEcho/src/benchmark/runner.py
+--- /tmp/orig/ChangeEcho/src/benchmark/runner.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/src/benchmark/runner.py	2026-10-25 08:33:28.770650164 +0000
+@@ -0,0 +1,84 @@
++"""Run a project's pytest suite under the probe plugin and collect structured results."""
++from __future__ import annotations
++
++import json
++import os
++import shutil
++import subprocess
++import sys
++import tempfile
++import time
++from dataclasses import dataclass, field
++from pathlib import Path
++from typing import Dict, List, Optional
++
++PLUGIN_DIR = str(Path(__file__).resolve().parent)
++IGNORE = shutil.ignore_patterns(
++    ".git", ".venv", "venv", "__pycache__", "*.pyc", ".pytest_cache", ".mypy_cache",
++    ".tox", "node_modules", "*.egg-info", "build", "dist", ".sf",
++)
++
++
++@dataclass
++class SuiteRun:
++    status: str                       # ok | timeout | crash
++    wall_seconds: float
++    tests: Dict[str, Dict] = field(default_factory=dict)    # nodeid -> {outcome,duration}
++    traces: Dict[str, List[str]] = field(default_factory=dict)
++    lines: Dict[str, Dict[str, List[List[int]]]] = field(default_factory=dict)   # nodeid -> file -> [[a,b],..]
++    exit_code: Optional[int] = None
++    tail: str = ""
++
++
++def copy_project(src: Path, dst: Path) -> None:
++    if dst.exists():
++        shutil.rmtree(dst)
++    shutil.copytree(src, dst, ignore=IGNORE)
++
++
++def run_suite(
++    project_dir: Path,
++    timeout: float,
++    python: str = sys.executable,
++    pytest_args: Optional[List[str]] = None,
++    trace: str = "none",
++) -> SuiteRun:
++    """``trace``: "none" | "calls" | "lines" (see probe_plugin). Tracing slows tests, so
++    durations/outcomes used for ground truth and cost come from ``trace="none"`` runs."""
++    project_dir = Path(project_dir).resolve()
++    fd, out_path = tempfile.mkstemp(suffix=".json", prefix="ce_probe_")
++    os.close(fd)
++    os.unlink(out_path)
++    env = dict(os.environ)
++    env.update(
++        CE_PROBE_ROOT=str(project_dir),
++        CE_PROBE_OUT=out_path,
++        CE_PROBE_TRACE=trace,
++        PYTHONDONTWRITEBYTECODE="1",
++        PYTHONPATH=os.pathsep.join(
++            [str(project_dir)]
++            + ([str(project_dir / "src")] if (project_dir / "src").is_dir() else [])   # src/ layout
++            + [PLUGIN_DIR]
++        ),
++        PYTEST_DISABLE_PLUGIN_AUTOLOAD=env.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD", ""),
++    )
++    cmd = [python, "-m", "pytest", "-p", "probe_plugin", "-q", "--no-header", "-p", "no:cacheprovider",
++           "-p", "no:randomly", "-p", "no:xdist", *(pytest_args or [])]
++    t0 = time.time()
++    try:
++        proc = subprocess.run(
++            cmd, cwd=str(project_dir), env=env, capture_output=True, text=True,
++            errors="replace", timeout=timeout,
++        )
++    except subprocess.TimeoutExpired:
++        return SuiteRun("timeout", time.time() - t0)
++    wall = time.time() - t0
++    tail = "\n".join((proc.stdout or "").splitlines()[-8:])
++    if not os.path.exists(out_path):
++        return SuiteRun("crash", wall, exit_code=proc.returncode, tail=tail + "\n" + (proc.stderr or "")[-500:])
++    try:
++        with open(out_path, encoding="utf-8") as f:
++            data = json.load(f)
++    finally:
++        os.unlink(out_path)
++    return SuiteRun("ok", wall, data["tests"], data["traces"], data.get("lines", {}), data.get("exit"), tail)
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/benchmark/signals.py ChangeEcho/src/benchmark/signals.py
+--- /tmp/orig/ChangeEcho/src/benchmark/signals.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/src/benchmark/signals.py	2026-10-25 11:32:59.523234734 +0000
+@@ -0,0 +1,228 @@
++"""Per-mutant signals available *before* running tests on the mutant.
++
++* dependency : static only - tests are linked to functions through the names they
++               call in their own source, then scored with ChangeEcho's call-graph
++               distance (``DependencyAnalyzer``).
++* trace      : dynamic - function traces recorded on the *baseline* run, scored
++               with ChangeEcho's graded formula (1.0 for the changed function,
++               1/(1+0.8*d) for d-hop callers).
++* semantic   : offline lexical proxy for GenAI reasoning (see ``LexicalSemanticScorer``).
++               It never looks at test *names*, unlike the legacy keyword heuristic.
++"""
++from __future__ import annotations
++
++import ast
++import math
++import re
++from collections import Counter
++from dataclasses import dataclass, field
++from pathlib import Path
++from typing import Dict, Iterable, List, Optional, Set, Tuple
++
++from src.change_analyzer import ChangeAnalyzer
++from src.dependency_analyzer import DependencyAnalyzer
++
++_STOP = {
++    "self", "cls", "assert", "def", "return", "test", "tests", "true", "false", "none", "import", "from",
++    "class", "if", "else", "elif", "for", "in", "not", "and", "or", "is", "with", "as", "pytest", "raises",
++    "lambda", "len", "str", "int", "list", "dict", "set", "tuple", "range", "isinstance", "print",
++}
++
++
++def _tokens(text: str) -> List[str]:
++    out: List[str] = []
++    for raw in re.findall(r"[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?", text):
++        if raw[0].isdigit():
++            out.append(raw)
++            continue
++        parts = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", raw).lower().split("_")
++        out.extend(p for p in parts if p and p not in _STOP and len(p) > 1)
++    return out
++
++
++@dataclass
++class TestInfo:
++    nodeid: str
++    file: str
++    name: str
++    source: str
++    called: Set[str] = field(default_factory=set)
++    tokens: List[str] = field(default_factory=list)
++
++
++def build_test_index(project_dir: Path, nodeids: Iterable[str]) -> Dict[str, TestInfo]:
++    """Parse test files and attach source text / called names to each pytest node id."""
++    project_dir = Path(project_dir)
++    by_file: Dict[str, Dict[str, ast.AST]] = {}
++    index: Dict[str, TestInfo] = {}
++    for nid in nodeids:
++        file_part, _, rest = nid.partition("::")
++        name = rest.split("::")[-1].split("[")[0] if rest else ""
++        if file_part not in by_file:
++            funcs: Dict[str, ast.AST] = {}
++            src_path = project_dir / file_part
++            try:
++                text = src_path.read_text(encoding="utf-8")
++                tree = ast.parse(text)
++                for node in ast.walk(tree):
++                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
++                        funcs.setdefault(node.name, node)
++                by_file[file_part] = {"_text": text, **funcs}  # type: ignore[dict-item]
++            except Exception:
++                by_file[file_part] = {"_text": ""}  # type: ignore[dict-item]
++        entry = by_file[file_part]
++        node = entry.get(name)
++        info = TestInfo(nid, file_part, name, "")
++        if node is not None:
++            seg = ast.get_source_segment(entry["_text"], node) or ""  # type: ignore[arg-type]
++            info.source = seg
++            for n in ast.walk(node):
++                if isinstance(n, ast.Call):
++                    if isinstance(n.func, ast.Name):
++                        info.called.add(n.func.id)
++                    elif isinstance(n.func, ast.Attribute):
++                        info.called.add(n.func.attr)
++            # fixture / helper bodies live outside the test; include module-level text lightly
++            info.tokens = _tokens(seg)
++        index[nid] = info
++    return index
++
++
++# --------------------------------------------------------------------------
++@dataclass
++class ChangeContext:
++    diff: str
++    modified_functions: List[str]          # bare names, as ChangeEcho's ChangeAnalyzer reports
++    modified_files: List[str]
++    dep_scores: Dict[str, float]           # function -> static score
++    affected: Dict[str, int]               # function -> hop distance from modified
++    changed_tokens: Counter                # weighted tokens from the diff
++    changed_lines: Dict[str, Set[int]] = field(default_factory=dict)       # file -> new-side line numbers
++    changed_lines_old: Dict[str, Set[int]] = field(default_factory=dict)   # file -> old-side line numbers
++
++
++def analyze_change(project_dir: Path, diff: str, dep: DependencyAnalyzer) -> ChangeContext:
++    res = ChangeAnalyzer(repo_root=str(project_dir)).parse_diff(diff)
++    mods = list(dict.fromkeys(f.function_name for f in res.modified_functions))
++    impact = dep.compute_impact(mods)
++    weights: Counter = Counter()
++    for line in diff.splitlines():
++        if line.startswith(("+++", "---", "diff ", "@@")):
++            continue
++        if line.startswith(("+", "-")):
++            for t in _tokens(line[1:]):
++                weights[t] += 1.0
++        elif line.startswith(" "):
++            for t in _tokens(line[1:]):
++                weights[t] += 0.25
++    for m in mods:
++        for t in _tokens(m):
++            weights[t] += 2.0
++    return ChangeContext(diff, mods, res.modified_files, impact.dependency_scores, impact.affected_functions,
++                         weights, changed_lines_from_diff(diff, "new"), changed_lines_from_diff(diff, "old"))
++
++
++from src.coverage_signal import changed_lines_from_diff, line_scores as _core_line_scores  # noqa: E402
++
++
++# --------------------------------------------------------------------------
++def dependency_scores(tests: Dict[str, TestInfo], ctx: ChangeContext) -> Dict[str, float]:
++    """Static: best call-graph score among names the test source calls."""
++    out: Dict[str, float] = {}
++    for nid, info in tests.items():
++        out[nid] = max((ctx.dep_scores.get(name, 0.0) for name in info.called), default=0.0)
++    return out
++
++
++def trace_scores(
++    traces: Dict[str, List[str]],
++    ctx: ChangeContext,
++    nodeids: Iterable[str],
++) -> Dict[str, float]:
++    """Dynamic: graded closeness between the test's executed functions and the change."""
++    mods = set(ctx.modified_functions)
++    out: Dict[str, float] = {}
++    for nid in nodeids:
++        best = 0.0
++        for entry in traces.get(nid, []):
++            _, _, qual = entry.partition("::")
++            bare = qual.split(".")[-1].split("<locals>.")[-1]
++            if bare in mods:
++                best = 1.0
++                break
++            d = ctx.affected.get(bare)
++            if d is not None:
++                best = max(best, round(1.0 / (1.0 + 0.8 * d), 3))
++        out[nid] = best
++    return out
++
++
++def line_scores(lines, ctx: "ChangeContext", nodeids, function_trace, near_miss: float = 0.5, side: str = "old"):
++    """Benchmark coverage comes from the baseline tree, so by default compare against old-side lines."""
++    changed = ctx.changed_lines_old if side == "old" else ctx.changed_lines
++    return _core_line_scores(lines, changed, nodeids, function_trace, near_miss)
++
++
++class LexicalSemanticScorer:
++    """Offline stand-in for GenAI semantic scoring.
++
++    Scores a test by IDF-weighted overlap between the tokens of the change
++    (changed lines weigh 1.0, diff context 0.25, modified function names 2.0)
++    and the tokens of the test's own source. Numeric literals shared between the
++    change and the test (typical boundary values) get a 2x bonus. It is a *proxy*
++    so the benchmark can run without an API key; swap in Gemini via ``--semantic gemini``.
++    """
++
++    name = "lexical-proxy"
++
++    def score(self, tests: Dict[str, TestInfo], ctx: ChangeContext) -> Dict[str, float]:
++        n = max(len(tests), 1)
++        df: Counter = Counter()
++        for info in tests.values():
++            df.update(set(info.tokens))
++        raw: Dict[str, float] = {}
++        for nid, info in tests.items():
++            toks = set(info.tokens)
++            s = 0.0
++            for t, w in ctx.changed_tokens.items():
++                if t in toks:
++                    idf = math.log(1.0 + n / (1.0 + df[t]))
++                    bonus = 2.0 if t[0].isdigit() else 1.0
++                    s += w * idf * bonus
++            raw[nid] = s
++        top = max(raw.values(), default=0.0)
++        return {k: (v / top if top > 0 else 0.0) for k, v in raw.items()}
++
++
++class LegacyNameHeuristicScorer:
++    """ChangeEcho's existing offline reasoner. Keyword-matches on test *names*
++    ('boundary', 'submit', 'recruiter', ...). Included to quantify benchmark leakage."""
++
++    name = "legacy-name-heuristic"
++
++    def score(self, tests: Dict[str, TestInfo], ctx: ChangeContext) -> Dict[str, float]:
++        from src.llm_reasoner import LLMReasoner
++
++        r = LLMReasoner.__new__(LLMReasoner)   # skip __init__ so no API client is created
++        res = r._heuristic_reasoning(
++            ctx.diff, ctx.modified_functions,
++            [f for f, d in ctx.affected.items() if d > 0],
++            [info.name for info in tests.values()],
++        )
++        return {nid: res.test_semantic_scores.get(info.name, 0.0) for nid, info in tests.items()}
++
++
++class GeminiSemanticScorer:
++    """Uses ChangeEcho's LLMReasoner with a Gemini key. Not exercised offline."""
++
++    name = "gemini"
++
++    def score(self, tests: Dict[str, TestInfo], ctx: ChangeContext) -> Dict[str, float]:
++        from src.llm_reasoner import LLMReasoner
++
++        r = LLMReasoner()
++        if not r.client:
++            raise RuntimeError("GEMINI_API_KEY / GOOGLE_API_KEY not set (or google-genai missing).")
++        names = [info.name for info in tests.values()]
++        res = r._call_gemini(ctx.diff, ctx.modified_functions, [f for f, d in ctx.affected.items() if d > 0], names)
++        return {nid: float(res.test_semantic_scores.get(info.name, 0.0)) for nid, info in tests.items()}
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/benchmark/strategies.py ChangeEcho/src/benchmark/strategies.py
+--- /tmp/orig/ChangeEcho/src/benchmark/strategies.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/src/benchmark/strategies.py	2026-10-25 08:34:13.729939131 +0000
+@@ -0,0 +1,72 @@
++"""Test-ranking strategies compared by the benchmark.
++
++Every strategy yields a score per test; ranking = descending score with a seeded random
++tie-break (so no strategy benefits from alphabetical order). Strategies in ``DIVERSIFIED``
++are additionally re-ranked with ``diversity_rerank``.
++"""
++from __future__ import annotations
++
++import random
++from dataclasses import dataclass, field
++from typing import Callable, Dict, List
++
++from src.config import ChangeEchoConfig
++from src.test_selector import TestSelector, cost_adjust, diversity_rerank
++
++
++@dataclass
++class Signals:
++    tests: List[str]
++    dep: Dict[str, float]
++    trace: Dict[str, float]          # function-level (v1)
++    line: Dict[str, float]           # changed-line coverage (v2)
++    sem: Dict[str, float]
++    legacy: Dict[str, float]
++    durations: Dict[str, float] = field(default_factory=dict)
++
++
++def _fusion(sig: Signals, w_dep: float, w_trace: float, w_sem: float, trace=None) -> Dict[str, float]:
++    """Score through ChangeEcho's own TestSelector so the benchmark exercises the real fusion code."""
++    cfg = ChangeEchoConfig(weight_dependency=w_dep, weight_trace=w_trace, weight_llm=w_sem)
++    res = TestSelector(cfg).fuse_and_select(
++        sig.tests, sig.dep, sig.trace if trace is None else trace, sig.sem, budget_limit=len(sig.tests)
++    )
++    return {t.test_name: t.total_score for t in res.all_scored_tests}
++
++
++def _v2(sig: Signals, w_dep=0.30, w_line=0.35, w_sem=0.35) -> Dict[str, float]:
++    return _fusion(sig, w_dep, w_line, w_sem, trace=sig.line)
++
++
++V1 = "ChangeEcho v1 (function trace, 0.30/0.35/0.35)"
++V2 = "ChangeEcho v2 (line coverage, 0.30/0.35/0.35)"
++V2_COST = "ChangeEcho v2 + cost-aware"
++V2_DIV = "ChangeEcho v2 + diversity"
++V2_BOTH = "ChangeEcho v2 + diversity + cost-aware"
++
++STRATEGIES: Dict[str, Callable[[Signals], Dict[str, float]]] = {
++    "Random": lambda s: {t: 0.0 for t in s.tests},
++    "Dependency-only (static)": lambda s: dict(s.dep),
++    "Function-trace-only": lambda s: dict(s.trace),
++    "Line-coverage-only": lambda s: dict(s.line),
++    "Semantic-only (lexical proxy)": lambda s: dict(s.sem),
++    "LLM-only (legacy name heuristic)": lambda s: dict(s.legacy),
++    V1: lambda s: _fusion(s, 0.30, 0.35, 0.35),
++    V2: _v2,
++    V2_COST: lambda s: cost_adjust(_v2(s), s.durations),
++    V2_DIV: _v2,
++    V2_BOTH: lambda s: cost_adjust(_v2(s), s.durations),
++    "  v2 minus dependency": lambda s: _v2(s, 0.0, 0.35, 0.35),
++    "  v2 minus line coverage": lambda s: _v2(s, 0.30, 0.0, 0.35),
++    "  v2 minus semantic": lambda s: _v2(s, 0.30, 0.35, 0.0),
++}
++DIVERSIFIED = {V2_DIV, V2_BOTH}
++PROPOSED = V2
++
++
++def rank(scores: Dict[str, float], seed: int, diversify: bool = False) -> List[str]:
++    rng = random.Random(seed)
++    keys = {t: rng.random() for t in scores}
++    if diversify:
++        return diversity_rerank(scores, tie_keys=keys, penalty=0.5)
++    return sorted(scores, key=lambda t: (-scores[t], keys[t]))
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/change_analyzer.py ChangeEcho/src/change_analyzer.py
+--- /tmp/orig/ChangeEcho/src/change_analyzer.py	2026-10-13 08:09:24.000000000 +0000
++++ ChangeEcho/src/change_analyzer.py	2026-10-25 08:22:15.300390134 +0000
+@@ -105,7 +105,7 @@
+                     files.append((current_file, current_hunks, "\n".join(current_lines)))
+                 # Extract target file (b/path)
+                 parts = line.split(" ")
+-                current_file = parts[-1].lstrip("b/") if len(parts) >= 4 else ""
++                current_file = parts[-1].removeprefix("b/") if len(parts) >= 4 else ""
+                 current_hunks = []
+                 current_lines = [line]
+             elif line.startswith("+++ b/"):
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/coverage_signal.py ChangeEcho/src/coverage_signal.py
+--- /tmp/orig/ChangeEcho/src/coverage_signal.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/src/coverage_signal.py	2026-10-25 11:33:11.021641037 +0000
+@@ -0,0 +1,91 @@
++"""Changed-line coverage signal shared by the dashboard and the benchmark.
++
++A test is highly relevant to a change when, in a previous run, it *executed the lines the
++diff touches*. That is much more specific than "the test called the changed function".
++
++Which line numbers to compare depends on where the coverage was recorded:
++  * coverage from the **baseline** tree -> ``side="old"`` (numbers of removed/replaced lines;
++    for a pure insertion, the old lines just before and after the insertion point),
++  * coverage from the **modified** tree -> ``side="new"`` (numbers of added/replaced lines).
++"""
++from __future__ import annotations
++
++import re
++from typing import Dict, Iterable, List, Set
++
++LineRanges = List[List[int]]                      # [[first, last], ...] inclusive
++
++
++def changed_lines_from_diff(diff: str, side: str = "new") -> Dict[str, Set[int]]:
++    """Map file -> changed line numbers on the requested side of a unified diff."""
++    if side not in ("old", "new"):
++        raise ValueError("side must be 'old' or 'new'")
++    out: Dict[str, Set[int]] = {}
++    current = None
++    old_ln = new_ln = 0
++    block_has_deletion = False      # inside a run of +/- lines that already removed something
++
++    def mark(*nums: int) -> None:
++        if current:
++            out.setdefault(current, set()).update(n for n in nums if n > 0)
++
++    for line in diff.splitlines():
++        if line.startswith("diff --git"):
++            current = line.split(" ")[-1].removeprefix("b/")
++        elif line.startswith("+++ "):
++            path = line[4:].strip()
++            if path != "/dev/null":
++                current = path.removeprefix("b/")
++        elif line.startswith("@@"):
++            m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", line)
++            old_ln, new_ln = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
++            block_has_deletion = False
++        elif current and line.startswith("+") and not line.startswith("+++"):
++            if side == "new":
++                mark(new_ln)
++            elif not block_has_deletion:            # pure insertion: anchor on neighbouring old lines
++                mark(old_ln - 1, old_ln)
++            new_ln += 1
++        elif current and line.startswith("-") and not line.startswith("---"):
++            if side == "old":
++                mark(old_ln)
++            else:                                   # deletion: the line now occupying that spot
++                mark(new_ln)
++            block_has_deletion = True
++            old_ln += 1
++        elif current and line.startswith(" "):
++            old_ln += 1
++            new_ln += 1
++            block_has_deletion = False
++    return out
++
++
++def executed(per_file: Dict[str, LineRanges], changed: Dict[str, Set[int]]) -> bool:
++    """True if any changed line lies inside an executed range."""
++    for fname, wanted in changed.items():
++        for a, b in per_file.get(fname, ()):
++            if any(a <= ln <= b for ln in wanted):
++                return True
++    return False
++
++
++def line_scores(
++    lines: Dict[str, Dict[str, LineRanges]],
++    changed: Dict[str, Set[int]],
++    nodeids: Iterable[str],
++    function_trace: Dict[str, float],
++    near_miss: float = 0.5,
++) -> Dict[str, float]:
++    """1.0 if the test executed a changed line; else ``near_miss`` x its function-level score.
++
++    The near-miss branch keeps tests that reached the changed function (or a caller) above tests
++    that never came close, without ranking them level with tests that really ran the changed line.
++    Tests with no recorded coverage score 0 for this signal.
++    """
++    out: Dict[str, float] = {}
++    for nid in nodeids:
++        if executed(lines.get(nid, {}), changed):
++            out[nid] = 1.0
++        else:
++            out[nid] = round(near_miss * function_trace.get(nid, 0.0), 4)
++    return out
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/dependency_analyzer.py ChangeEcho/src/dependency_analyzer.py
+--- /tmp/orig/ChangeEcho/src/dependency_analyzer.py	2026-10-13 08:11:58.000000000 +0000
++++ ChangeEcho/src/dependency_analyzer.py	2026-10-25 08:22:06.395516260 +0000
+@@ -43,7 +43,11 @@
+         """Parses all Python files under root_dir and extracts function definitions & calls."""
+         for py_path in self.root_dir.rglob("*.py"):
+             # Skip hidden, cache, and test folders (production graph only)
+-            if any(p.startswith(".") or p == "__pycache__" or p == "tests" or p.startswith("test_") for p in py_path.parts):
++            # Judge only the path *relative to the project root*; absolute parent
++            # folders (e.g. /tmp/.cache or a checkout inside a "tests" directory)
++            # must not cause the whole project to be skipped.
++            rel_parts = py_path.relative_to(self.root_dir).parts
++            if any(p.startswith(".") or p == "__pycache__" or p == "tests" or p.startswith("test_") for p in rel_parts):
+                 continue
+             if py_path.name.startswith("test_"):
+                 continue
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/project_intake.py ChangeEcho/src/project_intake.py
+--- /tmp/orig/ChangeEcho/src/project_intake.py	2026-10-14 19:01:18.000000000 +0000
++++ ChangeEcho/src/project_intake.py	2026-10-25 11:34:37.154482668 +0000
+@@ -45,6 +45,8 @@
+     warnings: List[str] = field(default_factory=list)
+     test_locations: Dict[str, str] = field(default_factory=dict)
+     traces: Dict[str, List[str]] = field(default_factory=dict)
++    # nodeid -> {relative source file -> [[first, last], ...]} executed lines, recorded on the modified tree
++    lines: Dict[str, Dict[str, List[List[int]]]] = field(default_factory=dict)
+     latest_report: Optional[Dict] = None
+ 
+ 
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/sandbox_pytest_plugin.py ChangeEcho/src/sandbox_pytest_plugin.py
+--- /tmp/orig/ChangeEcho/src/sandbox_pytest_plugin.py	2026-10-14 18:36:09.000000000 +0000
++++ ChangeEcho/src/sandbox_pytest_plugin.py	2026-10-25 11:33:29.374511361 +0000
+@@ -1,26 +1,87 @@
+-"""Pytest plugin loaded only inside ChangeEcho's restricted test container."""
++"""Pytest plugin loaded only inside ChangeEcho's restricted test container.
++
++Per test it records (a) the names of functions called from /workspace (``traces``, unchanged
++format) and (b) the executed line ranges of non-test source files (``lines``), which lets
++ChangeEcho tell whether a test ran the exact lines a diff touches.
++"""
+ 
+ import json
++import os
+ import sys
+ import pytest
+ 
++WORKSPACE = os.environ.get("CHANGEECHO_WORKSPACE", "/workspace").replace("\\", "/").rstrip("/") + "/"
++_SKIP_DIRS = {"tests", "test", "testing", ".venv", "venv", "site-packages", "__pycache__", "build"}
++_relative_cache = {}
++
++
++def _relative_source(filename):
++    """Workspace-relative path of a project *source* file, or '' for tests/third-party/stdlib."""
++    hit = _relative_cache.get(filename)
++    if hit is not None:
++        return hit
++    path = filename.replace("\\", "/")
++    rel = ""
++    if path.startswith(WORKSPACE):
++        candidate = path[len(WORKSPACE):]
++        parts = candidate.split("/")
++        base = parts[-1]
++        if not (set(parts[:-1]) & _SKIP_DIRS) and not base.startswith("test_") \
++                and not base.endswith("_test.py") and base != "conftest.py":
++            rel = candidate
++    _relative_cache[filename] = rel
++    return rel
++
++
++def _ranges(numbers):
++    """Compress line numbers into inclusive [first, last] ranges."""
++    out, start, prev = [], None, None
++    for number in sorted(numbers):
++        if start is None:
++            start = prev = number
++        elif number == prev + 1:
++            prev = number
++        else:
++            out.append([start, prev])
++            start = prev = number
++    if start is not None:
++        out.append([start, prev])
++    return out
++
+ 
+ class ChangeEchoTracePlugin:
+     def __init__(self):
+         self.test_calls = {}
++        self.test_lines = {}
+         self.test_results = {}
+ 
+     @pytest.hookimpl(hookwrapper=True)
+     def pytest_runtest_call(self, item):
+         calls = set()
++        lines = {}
+         self.test_calls[item.nodeid] = calls
++        self.test_lines[item.nodeid] = lines
++
++        def make_local(seen):
++            def local(frame, event, arg):
++                if event == "line":
++                    seen.add(frame.f_lineno)
++                return local
++            return local
+ 
+         def trace(frame, event, arg):
+-            if event == "call":
+-                filename = frame.f_code.co_filename.replace("\\", "/")
+-                if filename.startswith("/workspace/"):
+-                    calls.add(frame.f_code.co_name)
+-            return trace
++            if event != "call":
++                return None
++            filename = frame.f_code.co_filename.replace("\\", "/")
++            if not filename.startswith(WORKSPACE):
++                return None
++            calls.add(frame.f_code.co_name)
++            relative = _relative_source(frame.f_code.co_filename)
++            if not relative:
++                return None
++            seen = lines.setdefault(relative, set())
++            seen.add(frame.f_lineno)
++            return make_local(seen)
+ 
+         sys.settrace(trace)
+         try:
+@@ -40,8 +101,12 @@
+         result = {
+             "results": self.test_results,
+             "traces": {name: sorted(calls) for name, calls in self.test_calls.items()},
++            "lines": {
++                name: {path: _ranges(numbers) for path, numbers in per_file.items()}
++                for name, per_file in self.test_lines.items()
++            },
+         }
+-        print("CHANGEECHO_RESULT=" + json.dumps(result, sort_keys=True))
++        print("CHANGEECHO_RESULT=" + json.dumps(result, sort_keys=True, separators=(",", ":")))
+ 
+ 
+ def pytest_configure(config):
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/test_runner.py ChangeEcho/src/test_runner.py
+--- /tmp/orig/ChangeEcho/src/test_runner.py	2026-10-13 08:08:17.000000000 +0000
++++ ChangeEcho/src/test_runner.py	2026-10-25 08:33:05.838619591 +0000
+@@ -2,6 +2,7 @@
+ Test Runner module: Programmatically executes selected tests via pytest,
+ records pass/fail results, identifies regressions, and tracks execution time.
+ """
++import os
+ import subprocess
+ import sys
+ import time
+@@ -35,11 +36,23 @@
+ 
+     def __init__(self, repo_root: Optional[str] = None, python_executable: Optional[str] = None):
+         self.repo_root = Path(repo_root) if repo_root else Path.cwd()
+-        if python_executable:
+-            self.python_exe = python_executable
+-        else:
+-            venv_py = self.repo_root / ".venv" / "Scripts" / "python.exe"
+-            self.python_exe = str(venv_py) if venv_py.exists() else sys.executable
++        self.python_exe = python_executable or self._discover_python()
++
++    def _discover_python(self) -> str:
++        """Prefer the project's own virtualenv interpreter, but only one that can run on this OS.
++
++        (A ``.venv`` created on Windows contains ``Scripts/python.exe``, which cannot be
++        executed on Linux/macOS; blindly using it made every test run fail with ENOEXEC.)
++        """
++        candidates = (
++            [self.repo_root / ".venv" / "Scripts" / "python.exe"]
++            if os.name == "nt"
++            else [self.repo_root / ".venv" / "bin" / "python"]
++        )
++        for cand in candidates:
++            if cand.exists() and os.access(cand, os.X_OK):
++                return str(cand)
++        return sys.executable
+ 
+     def run_selected_tests(self, test_names: List[str], test_file_path: str) -> ExecutionSummary:
+         """
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/src/test_selector.py ChangeEcho/src/test_selector.py
+--- /tmp/orig/ChangeEcho/src/test_selector.py	2026-10-14 18:36:03.000000000 +0000
++++ ChangeEcho/src/test_selector.py	2026-10-25 08:33:44.525167064 +0000
+@@ -154,3 +154,78 @@
+             parts.append(f"LLM predicted score: {s_llm}")
+ 
+         return "; ".join(parts)
++
++
++# ---------------------------------------------------------------------------
++# Budget-aware re-ranking helpers
++# ---------------------------------------------------------------------------
++def default_group_key(test_name: str) -> str:
++    """Group parametrized variants of one test: ``a.py::T::test_x[1]`` -> ``a.py::T::test_x``."""
++    return test_name.split("[", 1)[0]
++
++
++def cost_adjust(
++    scores: Dict[str, float],
++    durations: Dict[str, float],
++    alpha: float = 0.5,
++) -> Dict[str, float]:
++    """Discount slow tests: ``score / (1 + duration / median_duration) ** alpha``.
++
++    ``alpha`` = 0 disables the adjustment; larger values favour fast tests more strongly.
++    Tests with unknown duration are treated as median-cost.
++    """
++    known = sorted(d for d in durations.values() if d and d > 0)
++    median = known[len(known) // 2] if known else 1.0
++    out: Dict[str, float] = {}
++    for name, score in scores.items():
++        d = durations.get(name) or median
++        out[name] = score / ((1.0 + d / median) ** alpha)
++    return out
++
++
++def diversity_rerank(
++    scores: Dict[str, float],
++    tie_keys: Optional[Dict[str, float]] = None,
++    penalty: float = 0.5,
++    group_key=default_group_key,
++    window: int = 200,
++) -> List[str]:
++    """Greedy re-ranking that spreads a small budget across *different* tests.
++
++    After a test is chosen, every remaining test in the same group (e.g. other
++    parametrizations of the same test function) has its score multiplied by
++    ``(1 - penalty)``. Only the top ``window`` tests are re-ranked; the rest keep
++    their order. A test with a high score is still preferred over a redundant one,
++    but a redundant copy no longer crowds out a distinct test with a similar score.
++    """
++    tie_keys = tie_keys or {}
++    order = sorted(scores, key=lambda t: (-scores[t], tie_keys.get(t, 0.0), t))
++    head, tail = order[:window], order[window:]
++    remaining = {t: scores[t] for t in head}
++    chosen_groups: Dict[str, int] = {}
++    result: List[str] = []
++    while remaining:
++        best = max(
++            remaining,
++            key=lambda t: (
++                remaining[t] * ((1.0 - penalty) ** chosen_groups.get(group_key(t), 0)),
++                -tie_keys.get(t, 0.0),
++            ),
++        )
++        result.append(best)
++        chosen_groups[group_key(best)] = chosen_groups.get(group_key(best), 0) + 1
++        del remaining[best]
++    return result + tail
++
++
++def prefix_within_time(ranking: List[str], durations: Dict[str, float], budget_seconds: float) -> List[str]:
++    """Longest ranked prefix whose summed duration fits ``budget_seconds`` (always at least one test)."""
++    out: List[str] = []
++    used = 0.0
++    for name in ranking:
++        d = durations.get(name, 0.0) or 0.0
++        if out and used + d > budget_seconds:
++            break
++        out.append(name)
++        used += d
++    return out
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/tests/test_benchmark.py ChangeEcho/tests/test_benchmark.py
+--- /tmp/orig/ChangeEcho/tests/test_benchmark.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/tests/test_benchmark.py	2026-10-25 16:20:31.765767720 +0000
+@@ -0,0 +1,234 @@
++"""Tests for the mutation benchmark harness and the two analyzer bug fixes."""
++import argparse
++import json
++import textwrap
++from pathlib import Path
++
++import pytest
++
++from src.benchmark import metrics as M
++from src.benchmark import mutator
++from src.change_analyzer import ChangeAnalyzer
++from src.dependency_analyzer import DependencyAnalyzer
++
++SAMPLE = textwrap.dedent('''\
++    def is_eligible(student, company):
++        """Return True when cgpa >= minimum."""
++        return student["cgpa"] >= company["min_cgpa"] and not student["blocked"]
++''')
++
++
++# ---- mutator ---------------------------------------------------------------
++def test_mutator_finds_boundary_site_and_ignores_docstring():
++    sites = mutator.enumerate_sites(SAMPLE, "pkg/e.py")
++    kinds = {s.kind for s in sites}
++    assert {"comparison_boundary", "boolean_logic", "negation_removal"} <= kinds
++    assert all(s.line == 3 for s in sites)          # docstring line 2 never mutated
++    assert all(s.function == "is_eligible" for s in sites)
++
++
++def test_mutation_diff_touches_exactly_one_line():
++    site = next(s for s in mutator.enumerate_sites(SAMPLE, "pkg/e.py") if s.kind == "comparison_boundary")
++    mutated = mutator.apply_site(SAMPLE, site)
++    assert '> company["min_cgpa"]' in mutated and ">=" not in mutated.splitlines()[2]
++    diff = mutator.make_diff("pkg/e.py", SAMPLE, mutated)
++    changed = [l for l in diff.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---"))]
++    assert len(changed) == 2 and diff.startswith("diff --git a/pkg/e.py b/pkg/e.py")
++
++
++def test_mutator_skips_test_scopes():
++    src = "def test_x():\n    assert 1 >= 0\n"
++    assert mutator.enumerate_sites(src, "a.py") == []
++
++
++def test_sampling_is_seeded_and_balanced():
++    sites = mutator.enumerate_sites(SAMPLE * 1, "a.py")
++    a = mutator.sample_sites(sites, 3, seed=7)
++    b = mutator.sample_sites(sites, 3, seed=7)
++    assert [s.describe() for s in a] == [s.describe() for s in b]
++    assert len({s.kind for s in a}) == 3
++
++
++# ---- metrics ---------------------------------------------------------------
++def test_metrics_apfd_and_detection():
++    ranking = ["a", "b", "c", "d"]
++    m = M.metrics_for(ranking, {"b"}, [("1", 1), ("2", 2)])
++    assert m["detect@1"] == 0.0 and m["detect@2"] == 1.0
++    assert m["first_fail_rank"] == 2.0
++    assert m["apfd"] == pytest.approx(1 - 2 / 4 + 1 / 8)
++    assert m["precision@2"] == 0.5
++
++
++def test_resolve_budgets_percent_and_bounds():
++    assert M.resolve_budgets(["3", "10%", "500"], 50) == [("3", 3), ("10%", 5), ("500", 50)]
++    assert M.resolve_budgets(["1%"], 10) == [("1%", 1)]
++
++
++def test_paired_comparison_helpers():
++    assert M.win_tie_loss([1, 1, 0], [0, 1, 1]) == (1, 1, 1)
++    d, lo, hi = M.paired_diff_ci([1, 1, 1, 1], [0, 0, 0, 0])
++    assert d == lo == hi == 1.0
++
++
++# ---- regression tests for the two analyzer bugs fixed alongside --------------
++def test_dependency_analyzer_ignores_absolute_parent_dirs(tmp_path):
++    root = tmp_path / "tests" / ".hidden" / "proj"      # ancestors named like excluded dirs
++    root.mkdir(parents=True)
++    (root / "mod.py").write_text("def a():\n    return b()\n\ndef b():\n    return 1\n")
++    dep = DependencyAnalyzer(root_dir=str(root))
++    dep.build_call_graph()
++    assert set(dep.nodes) == {"a", "b"}
++
++
++def test_dependency_analyzer_still_skips_project_tests_dir(tmp_path):
++    (tmp_path / "tests").mkdir()
++    (tmp_path / "tests" / "helper.py").write_text("def helper():\n    pass\n")
++    (tmp_path / "lib.py").write_text("def real():\n    pass\n")
++    dep = DependencyAnalyzer(root_dir=str(tmp_path))
++    dep.build_call_graph()
++    assert set(dep.nodes) == {"real"}
++
++
++def test_change_analyzer_keeps_leading_b_in_path(tmp_path):
++    pkg = tmp_path / "boltons"
++    pkg.mkdir()
++    (pkg / "x.py").write_text("def f(a):\n    return a > 1\n")
++    # No ---/+++ headers: the path must then come from the "diff --git" line, where
++    # lstrip("b/") used to strip the leading "b" of "boltons" (latent bug).
++    diff = (
++        "diff --git a/boltons/x.py b/boltons/x.py\n"
++        "@@ -1,2 +1,2 @@\n def f(a):\n-    return a >= 1\n+    return a > 1\n"
++    )
++    res = ChangeAnalyzer(repo_root=str(tmp_path)).parse_diff(diff)
++    assert res.modified_files == ["boltons/x.py"]
++    assert [f.function_name for f in res.modified_functions] == ["f"]
++
++
++# ---- end to end on a tiny project ---------------------------------------------
++def test_build_and_evaluate_end_to_end(tmp_path):
++    import sys
++    from src.benchmark import cli
++
++    proj = tmp_path / "proj"
++    (proj / "pkg").mkdir(parents=True)
++    (proj / "tests").mkdir()
++    (proj / "pkg" / "__init__.py").write_text("")
++    (proj / "pkg" / "rules.py").write_text(
++        "def is_eligible(cgpa, minimum):\n    return cgpa >= minimum\n\n"
++        "def apply(cgpa, minimum):\n    return 'ok' if is_eligible(cgpa, minimum) else 'no'\n\n"
++        "def unrelated(x):\n    return x + 1\n"
++    )
++    (proj / "tests" / "test_rules.py").write_text(
++        "from pkg.rules import is_eligible, apply, unrelated\n"
++        "def test_equal(): assert is_eligible(7, 7)\n"
++        "def test_below(): assert not is_eligible(6, 7)\n"
++        "def test_above(): assert is_eligible(8, 7)\n"
++        "def test_apply_ok(): assert apply(8, 7) == 'ok'\n"
++        "def test_apply_no(): assert apply(1, 7) == 'no'\n"
++        "def test_unrelated(): assert unrelated(1) == 2\n"
++    )
++    out = tmp_path / "out"
++    args = argparse.Namespace(
++        project=str(proj), src=["pkg"], out=str(out), max_mutants=10, seed=1, workers=1,
++        python=sys.executable, baseline_timeout=120, timeout_factor=10,
++        budgets="1,2,10%t", repeats=3, semantic="lexical",
++    )
++    cli.cmd_build(args)
++    ds = json.loads((out / "dataset.json").read_text())
++    assert sum(m["status"] == "killed" for m in ds["mutants"]) >= 2
++    results = cli.cmd_evaluate(args)
++    assert (out / "report.md").exists()
++    prop = results["per_mutant"]["ChangeEcho v2 (line coverage, 0.30/0.35/0.35)"]
++    rnd = results["per_mutant"]["Random"]
++    mean = lambda d, k: sum(v[k] for v in d.values()) / len(d)
++    assert mean(prop, "apfd") >= mean(rnd, "apfd")
++
++
++# ---- v2: line coverage, diversity, cost, runtime budgets ---------------------------
++from src.benchmark import signals as S                                   # noqa: E402
++from src.test_selector import (cost_adjust, default_group_key, diversity_rerank,   # noqa: E402
++                               prefix_within_time)
++
++
++def test_changed_lines_from_diff_handles_add_replace_delete():
++    diff = (
++        "diff --git a/pkg/m.py b/pkg/m.py\n--- a/pkg/m.py\n+++ b/pkg/m.py\n"
++        "@@ -10,4 +10,4 @@\n ctx\n-old\n+new\n ctx2\n"
++        "@@ -30,3 +30,2 @@\n keep\n-gone\n tail\n"
++    )
++    assert S.changed_lines_from_diff(diff) == {"pkg/m.py": {11, 31}}
++
++
++def test_line_scores_hit_vs_near_miss():
++    ctx = S.ChangeContext("", ["f"], ["m.py"], {}, {}, S.Counter(), {"m.py": {99}}, {"m.py": {12}})
++    lines = {"hit": {"m.py": [[1, 3], [10, 14]]}, "miss": {"m.py": [[1, 3]]}, "none": {}}
++    fn = {"hit": 1.0, "miss": 1.0, "none": 0.0}
++    out = S.line_scores(lines, ctx, ["hit", "miss", "none"], fn)            # baseline coverage -> old side
++    assert out == {"hit": 1.0, "miss": 0.5, "none": 0.0}
++    # modified-tree coverage would be compared against the new-side numbers instead
++    assert S.line_scores(lines, ctx, ["hit"], fn, side="new") == {"hit": 0.5}
++
++
++def test_diversity_rerank_spreads_parametrized_variants():
++    scores = {"t.py::a[1]": 1.0, "t.py::a[2]": 0.99, "t.py::a[3]": 0.98, "t.py::b": 0.7, "t.py::c": 0.6}
++    order = diversity_rerank(scores)
++    assert order[0] == "t.py::a[1]"
++    assert order.index("t.py::b") < order.index("t.py::a[2]")      # distinct test beats redundant copy
++    assert sorted(order) == sorted(scores)                         # nothing lost
++    assert default_group_key("x.py::T::t[3-4]") == "x.py::T::t"
++
++
++def test_diversity_rerank_zero_penalty_is_plain_sort():
++    scores = {"a[1]": 1.0, "a[2]": 0.9, "b": 0.5}
++    assert diversity_rerank(scores, penalty=0.0) == ["a[1]", "a[2]", "b"]
++
++
++def test_cost_adjust_discounts_slow_tests_and_alpha_zero_is_identity():
++    adj = cost_adjust({"fast": 1.0, "slow": 1.0}, {"fast": 0.1, "slow": 10.0, "x": 1.0})
++    assert adj["fast"] > adj["slow"]
++    assert cost_adjust({"a": 0.7}, {"a": 5.0}, alpha=0.0) == {"a": 0.7}
++
++
++def test_prefix_within_time_always_returns_one_test():
++    assert prefix_within_time(["a", "b", "c"], {"a": 1, "b": 5, "c": 1}, 3) == ["a"]
++    assert prefix_within_time(["a", "b"], {"a": 9, "b": 1}, 1) == ["a"]
++    assert prefix_within_time(["a", "b", "c"], {"a": 1, "b": 1, "c": 1}, 2) == ["a", "b"]
++
++
++def test_probe_plugin_records_line_ranges(tmp_path):
++    import sys
++    from src.benchmark.runner import run_suite
++
++    (tmp_path / "lib.py").write_text("def f(x):\n    if x > 1:\n        return 1\n    return 0\n")
++    (tmp_path / "tests").mkdir()
++    (tmp_path / "tests" / "test_lib.py").write_text("from lib import f\ndef test_hi(): assert f(5) == 1\ndef test_lo(): assert f(0) == 0\n")
++    run = run_suite(tmp_path, 60, python=sys.executable, trace="lines")
++    assert run.status == "ok"
++    hi = run.lines["tests/test_lib.py::test_hi"]["lib.py"]
++    lo = run.lines["tests/test_lib.py::test_lo"]["lib.py"]
++    covered = lambda rng, ln: any(a <= ln <= b for a, b in rng)
++    assert covered(hi, 3) and not covered(lo, 3)           # `return 1` only on the high path
++    assert covered(lo, 4) and not covered(hi, 4)
++    assert run_suite(tmp_path, 60, python=sys.executable, trace="none").traces == {}
++
++
++def test_test_runner_does_not_pick_foreign_platform_venv(tmp_path):
++    import os, sys
++    from src.test_runner import TestRunner
++
++    bad = tmp_path / ".venv" / "Scripts"                    # Windows layout holding a non-executable file
++    bad.mkdir(parents=True)
++    (bad / "python.exe").write_bytes(b"MZ not executable")
++    if os.name != "nt":
++        assert TestRunner(repo_root=str(tmp_path)).python_exe == sys.executable
++
++
++def test_demo_script_produces_report_on_bundled_project(tmp_path):
++    import subprocess, sys
++    script = Path(__file__).resolve().parents[1] / "scripts" / "run_demo_benchmark.py"
++    proc = subprocess.run([sys.executable, str(script), "--out", str(tmp_path / "o"), "--max-mutants", "14"],
++                          capture_output=True, text=True, timeout=300)
++    assert proc.returncode == 0, proc.stdout[-800:] + proc.stderr[-800:]
++    report = (tmp_path / "o" / "report.md").read_text(encoding="utf-8")
++    assert "ChangeEcho v2" in report and "killed" in report
++    assert "Report written to:" in proc.stdout
+diff -ruN '--exclude=.venv' '--exclude=.git' '--exclude=__pycache__' '--exclude=.pytest_cache' '--exclude=.sf' '--exclude=*.pyc' '--exclude=changes.patch' '--exclude=results.json' /tmp/orig/ChangeEcho/tests/test_line_coverage.py ChangeEcho/tests/test_line_coverage.py
+--- /tmp/orig/ChangeEcho/tests/test_line_coverage.py	1970-01-01 00:00:00.000000000 +0000
++++ ChangeEcho/tests/test_line_coverage.py	2026-10-25 11:41:28.584622163 +0000
+@@ -0,0 +1,353 @@
++"""Line-level coverage in the dashboard: plugin, payload handling, scoring, endpoint."""
++import base64
++import io
++import json
++import os
++import subprocess
++import sys
++import zipfile
++from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++from fastapi import HTTPException
++
++import dashboard.project_api as project_api
++from dashboard.project_api import _clean_line_payload, _run_sandboxed_tests, analyze_project
++from src.coverage_signal import changed_lines_from_diff, line_scores
++from src.project_intake import ProjectIntake
++
++REPO = Path(__file__).resolve().parents[1]
++
++
++def make_zip(files):
++    out = io.BytesIO()
++    with zipfile.ZipFile(out, "w") as archive:
++        for name, content in files.items():
++            archive.writestr(name, content)
++    return base64.b64encode(out.getvalue()).decode("ascii")
++
++
++RULES_OLD = 'def classify(score):\n    if score > 7.5:\n        return "high"\n    return "low"\n'
++RULES_NEW = 'def classify(score):\n    if score > 7.5:\n        return "HIGH"\n    return "low"\n'
++TESTS = "from pkg.rules import classify\n\ndef test_high():\n    assert classify(9)\n\ndef test_low():\n    assert classify(1)\n"
++
++
++def project_context():
++    return ProjectIntake().from_zips(
++        make_zip({"pkg/rules.py": RULES_NEW, "tests/test_rules.py": TESTS}),
++        baseline_zip_base64=make_zip({"pkg/rules.py": RULES_OLD, "tests/test_rules.py": TESTS}),
++    )
++
++
++# ---- diff -> changed lines ------------------------------------------------------------
++DIFF_REPLACE = "diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n@@ -10,4 +10,5 @@\n a\n-b\n+B\n+B2\n c\n d\n"
++DIFF_INSERT = "diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n@@ -5,2 +5,3 @@\n x\n+NEW\n y\n"
++DIFF_DELETE = "diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n@@ -5,3 +5,2 @@\n x\n-gone\n y\n"
++
++
++def test_changed_lines_old_and_new_side():
++    assert changed_lines_from_diff(DIFF_REPLACE, "old") == {"m.py": {11}}
++    assert changed_lines_from_diff(DIFF_REPLACE, "new") == {"m.py": {11, 12}}
++    assert changed_lines_from_diff(DIFF_INSERT, "old") == {"m.py": {5, 6}}     # anchored on both neighbours
++    assert changed_lines_from_diff(DIFF_INSERT, "new") == {"m.py": {6}}
++    assert changed_lines_from_diff(DIFF_DELETE, "old") == {"m.py": {6}}
++    assert changed_lines_from_diff(DIFF_DELETE, "new") == {"m.py": {6}}
++    with pytest.raises(ValueError):
++        changed_lines_from_diff(DIFF_DELETE, "middle")
++
++
++def test_changed_lines_survive_line_shifts_between_hunks():
++    diff = (
++        "diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n"
++        "@@ -1,1 +1,3 @@\n a\n+ins1\n+ins2\n"
++        "@@ -20,2 +22,2 @@\n ctx\n-old\n+new\n"
++    )
++    assert changed_lines_from_diff(diff, "old")["m.py"] >= {20 + 1}
++    assert 23 in changed_lines_from_diff(diff, "new")["m.py"]      # 20 + 2 shifted lines + 1
++
++
++def test_line_scores_core():
++    lines = {"a": {"m.py": [[1, 5]]}, "b": {"m.py": [[8, 9]]}}
++    out = line_scores(lines, {"m.py": {3}}, ["a", "b", "c"], {"a": 1.0, "b": 1.0, "c": 1.0})
++    assert out == {"a": 1.0, "b": 0.5, "c": 0.5}
++
++
++# ---- the sandbox plugin, run for real (workspace redirected to a temp dir) ---------------
++def test_sandbox_plugin_records_function_traces_and_executed_lines(tmp_path):
++    ws = tmp_path.resolve()
++    (ws / "pkg").mkdir()
++    (ws / "tests").mkdir()
++    (ws / "pkg" / "__init__.py").write_text("")
++    (ws / "pkg" / "rules.py").write_text(RULES_NEW)
++    (ws / "tests" / "test_rules.py").write_text(TESTS)
++    env = dict(os.environ, CHANGEECHO_WORKSPACE=str(ws), PYTHONDONTWRITEBYTECODE="1",
++               PYTHONPATH=os.pathsep.join([str(ws), str(REPO / "src")]))
++    proc = subprocess.run(
++        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "sandbox_pytest_plugin"],
++        cwd=ws, env=env, capture_output=True, text=True, timeout=120,
++    )
++    marker = [l for l in proc.stdout.splitlines() if "CHANGEECHO_RESULT=" in l][0]
++    payload = json.loads(marker[marker.index("CHANGEECHO_RESULT=") + len("CHANGEECHO_RESULT="):])
++    assert payload["results"] == {"tests/test_rules.py::test_high": "PASSED", "tests/test_rules.py::test_low": "PASSED"}
++    assert "classify" in payload["traces"]["tests/test_rules.py::test_high"]          # unchanged v1 format
++    covered = lambda test, line: any(a <= line <= b for a, b in payload["lines"][test].get("pkg/rules.py", []))
++    assert covered("tests/test_rules.py::test_high", 3) and not covered("tests/test_rules.py::test_low", 3)
++    assert covered("tests/test_rules.py::test_low", 4) and not covered("tests/test_rules.py::test_high", 4)
++    assert all("tests/" not in f for per in payload["lines"].values() for f in per)    # test files never recorded
++
++
++# ---- payload hygiene ------------------------------------------------------------------------
++def test_clean_line_payload_drops_malformed_entries():
++    raw = {
++        "t1": {"a.py": [[1, 3], [5, 5]], "b.py": "nope", 7: [[1, 2]]},
++        "t2": ["not a dict"],
++        3: {},
++        "t3": {"a.py": [[1], [1, "x"], [True, 2], [4, 6]]},
++    }
++    assert _clean_line_payload(raw) == {"t1": {"a.py": [[1, 3], [5, 5]]}, "t3": {"a.py": [[4, 6]]}}
++    assert _clean_line_payload(None) == {}
++
++
++def test_large_result_line_is_not_lost_to_output_truncation_and_runs_merge(monkeypatch):
++    monkeypatch.setenv("CHANGEECHO_SANDBOX_IMAGE", "changeecho-pytest:latest")
++    monkeypatch.setattr(project_api.shutil, "which", lambda _: "docker")
++    monkeypatch.setattr(project_api.subprocess, "run",
++                        lambda command, **kw: subprocess.CompletedProcess(command, 0, "27.0", ""))
++    names = [f"tests/test_big.py::test_{i}" for i in range(400)]
++    payload = {
++        "results": {n: "PASSED" for n in names},
++        "traces": {n: ["f"] for n in names},
++        "lines": {n: {"pkg/mod.py": [[1, 4], [9, 12], [20, 25]]} for n in names},
++    }
++    text = "." * 30000 + "\n" + "CHANGEECHO_RESULT=" + json.dumps(payload) + "\n"
++    assert len(text) > 40000                                   # far beyond the 12k/6k display window
++
++    class FakeProcess:
++        stdout = io.StringIO(text)
++
++        def wait(self, timeout):
++            return 0
++
++    monkeypatch.setattr(project_api.subprocess, "Popen", lambda command, **kw: FakeProcess())
++    context = project_context()
++    context.test_locations = {n: n for n in names}
++    context.traces = {"tests/test_old.py::test_kept": ["g"]}                   # from an earlier run
++    context.lines = {"tests/test_old.py::test_kept": {"pkg/mod.py": [[1, 1]]}}
++
++    result = _run_sandboxed_tests(context, names)
++
++    assert result["status"] == "completed" and result["counts"]["passed"] == 400
++    assert len(context.lines) == 401 and len(context.traces) == 401            # merged, nothing dropped
++    assert context.lines[names[0]]["pkg/mod.py"] == [[1, 4], [9, 12], [20, 25]]
++    assert "[output truncated]" in result["output"]
++
++
++# ---- scoring in analyze_project --------------------------------------------------------------
++def test_analysis_prefers_tests_that_executed_the_changed_line():
++    context = project_context()
++    both = {"tests/test_rules.py::test_high": ["classify"], "tests/test_rules.py::test_low": ["classify"]}
++    context.traces = dict(both)
++
++    before = analyze_project(context, budget=5)
++    assert {t["test_name"]: t["score_trace"] for t in before["selected_tests"]} == \
++        {"tests/test_rules.py::test_high": 1.0, "tests/test_rules.py::test_low": 1.0}      # function-level can't tell
++    assert before["coverage_signal"]["mode"] == "function"
++
++    # The diff changes line 3 (`return "HIGH"`): only test_high executed it on the modified tree.
++    context.lines = {
++        "tests/test_rules.py::test_high": {"pkg/rules.py": [[1, 3]]},
++        "tests/test_rules.py::test_low": {"pkg/rules.py": [[1, 2], [4, 4]]},
++    }
++    after = analyze_project(context, budget=5)
++
++    scores = {t["test_name"]: t["score_trace"] for t in after["selected_tests"]}
++    assert scores["tests/test_rules.py::test_high"] == 1.0
++    assert scores.get("tests/test_rules.py::test_low", 0.5) == 0.5
++    assert after["selected_tests"][0]["test_name"] == "tests/test_rules.py::test_high"
++    assert after["coverage_signal"] == {
++        "mode": "line", "tests_with_function_traces": 2, "tests_with_line_coverage": 2, "tests_total": 2,
++    }
++
++
++def test_analysis_without_any_coverage_reports_mode_none():
++    context = project_context()
++    report = analyze_project(context, budget=5)
++    assert report["coverage_signal"]["mode"] == "none"
++    assert report["trace_count"] == 0
++
++
++def test_partial_trace_coverage_is_flagged():
++    context = project_context()
++    context.traces = {"tests/test_rules.py::test_high": ["classify"]}
++    report = analyze_project(context, budget=5)
++    assert any("1 of 2 tests" in w and "Collect coverage" in w for w in report["warnings"])
++
++
++# ---- endpoint --------------------------------------------------------------------------------
++def _request():
++    return SimpleNamespace(state=SimpleNamespace(user={"user_id": "u1"}))
++
++
++def test_collect_coverage_endpoint_runs_whole_suite_and_updates_message(monkeypatch):
++    context = project_context()
++    analyze_project(context)                                      # discovers tests
++    context.owner_user_id = "u1"
++    project_api.project_intake.contexts[context.session_id] = context
++    seen = {}
++
++    def fake_sandbox(ctx, selected, **kw):
++        seen["selected"] = selected
++        ctx.lines.update({selected[0]: {"pkg/rules.py": [[1, 3]]}})
++        return {"status": "completed", "results": {}, "counts": {}, "message": "ok"}
++
++    monkeypatch.setattr(project_api, "_run_sandboxed_tests", fake_sandbox)
++    try:
++        out = project_api.collect_project_coverage(project_api.ProjectSessionRequest(session_id=context.session_id), _request())
++    finally:
++        project_api.project_intake.contexts.pop(context.session_id, None)
++    assert seen["selected"] == sorted(context.test_locations) and len(seen["selected"]) == 2
++    assert out["coverage"] == {"tests_run": 2, "tests_with_line_coverage": 1, "truncated": False}
++    assert out["batches"] == 1 and out["test_count"] == 2
++    assert "Run the analysis again" in out["message"]
++
++
++def test_collect_coverage_endpoint_requires_tests_and_ownership(monkeypatch):
++    ctx = ProjectIntake().from_zips(make_zip({"pkg/a.py": "x = 1\n"}), diff_text="diff --git a/pkg/a.py b/pkg/a.py\n")
++    ctx.owner_user_id = "u1"
++    project_api.project_intake.contexts[ctx.session_id] = ctx
++    try:
++        with pytest.raises(HTTPException) as no_tests:
++            project_api.collect_project_coverage(project_api.ProjectSessionRequest(session_id=ctx.session_id), _request())
++        assert no_tests.value.status_code == 400
++        stranger = SimpleNamespace(state=SimpleNamespace(user={"user_id": "someone-else"}))
++        with pytest.raises(HTTPException) as foreign:
++            project_api.collect_project_coverage(project_api.ProjectSessionRequest(session_id=ctx.session_id), stranger)
++        assert foreign.value.status_code == 404
++    finally:
++        project_api.project_intake.contexts.pop(ctx.session_id, None)
++
++
++def test_line_numbers_shifted_by_earlier_insertions_use_the_new_side():
++    """Two header lines are inserted above the edit, so old line 3 is new line 5. Coverage recorded on
++    the modified tree must be matched against *new-side* numbers, or the wrong test looks relevant."""
++    shifted = "# header 1\n# header 2\n" + RULES_NEW
++    context = ProjectIntake().from_zips(
++        make_zip({"pkg/rules.py": shifted, "tests/test_rules.py": TESTS}),
++        baseline_zip_base64=make_zip({"pkg/rules.py": RULES_OLD, "tests/test_rules.py": TESTS}),
++    )
++    context.traces = {"tests/test_rules.py::test_high": ["classify"], "tests/test_rules.py::test_low": ["classify"]}
++    context.lines = {                                         # modified-tree coverage: `return "HIGH"` is line 5
++        "tests/test_rules.py::test_high": {"pkg/rules.py": [[3, 5]]},
++        "tests/test_rules.py::test_low": {"pkg/rules.py": [[3, 4], [6, 6]]},
++    }
++    report = analyze_project(context, budget=5)
++    scores = {t["test_name"]: t["score_trace"] for t in report["selected_tests"]}
++    assert scores["tests/test_rules.py::test_high"] == 1.0
++    assert scores.get("tests/test_rules.py::test_low", 0.5) == 0.5
++
++
++# ---- through the real FastAPI app: auth, routing, ownership, serialization -----------------------
++def test_collect_coverage_over_http_requires_login_ownership_and_reports_unavailable_sandbox(tmp_path, monkeypatch):
++    from fastapi.testclient import TestClient
++    from dashboard.server import app
++
++    monkeypatch.setenv("CHANGEECHO_AUTH_DB_PATH", str(tmp_path / "accounts.sqlite3"))
++    monkeypatch.delenv("CHANGEECHO_SANDBOX_IMAGE", raising=False)
++    with TestClient(app) as anonymous:
++        assert anonymous.post("/api/project/collect-coverage", json={"session_id": "x"}).status_code == 401
++
++    with TestClient(app) as owner, TestClient(app) as stranger:
++        created = owner.post("/api/auth/signup", json={"email": "own@example.com", "password": "changeecho-pass"})
++        stranger.post("/api/auth/signup", json={"email": "oth@example.com", "password": "changeecho-pass"})
++        context = project_context()
++        analyze_project(context)
++        context.owner_user_id = created.json()["user"]["user_id"]
++        project_api.project_intake.contexts[context.session_id] = context
++        try:
++            body = {"session_id": context.session_id}
++            ok = owner.post("/api/project/collect-coverage", json=body)
++            assert ok.status_code == 200
++            assert ok.json()["status"] == "unavailable"          # no sandbox image: nothing runs on the host
++            assert "not run on the host" in ok.json()["message"]
++            assert stranger.post("/api/project/collect-coverage", json=body).status_code == 404
++            assert owner.post("/api/project/collect-coverage", json={}).status_code == 422
++        finally:
++            project_api.project_intake.contexts.pop(context.session_id, None)
++
++
++# ---- batching for large suites -------------------------------------------------------------------
++def _context_with_many_tests(n):
++    ctx = ProjectIntake().from_zips(make_zip({"pkg/a.py": "x = 1\n"}), diff_text="diff --git a/pkg/a.py b/pkg/a.py\n")
++    ctx.test_locations = {f"tests/test_m.py::test_{i:04d}": "" for i in range(n)}
++    ctx.owner_user_id = "u1"
++    project_api.project_intake.contexts[ctx.session_id] = ctx
++    return ctx
++
++
++def _call_collect(ctx):
++    try:
++        return project_api.collect_project_coverage(project_api.ProjectSessionRequest(session_id=ctx.session_id), _request())
++    finally:
++        project_api.project_intake.contexts.pop(ctx.session_id, None)
++
++
++def test_collect_coverage_batches_large_suites_and_merges_results(monkeypatch):
++    ctx = _context_with_many_tests(250)
++    calls = []
++
++    def fake(context, selected, **kw):
++        calls.append((len(selected), kw.get("container_suffix")))
++        for n in selected:
++            context.lines[n] = {"pkg/a.py": [[1, 1]]}
++        statuses = {n: ("FAILED" if n.endswith("0007") else "PASSED") for n in selected}
++        return {"status": "failed" if any(v == "FAILED" for v in statuses.values()) else "completed",
++                "results": statuses, "counts": {"passed": sum(v == "PASSED" for v in statuses.values()),
++                                                "failed": sum(v == "FAILED" for v in statuses.values())},
++                "duration_seconds": 1.5}
++
++    monkeypatch.setattr(project_api, "_run_sandboxed_tests", fake)
++    out = _call_collect(ctx)
++    assert calls == [(100, "cov1"), (100, "cov2"), (50, "cov3")]               # distinct container per batch
++    assert out["batches"] == 3 and out["test_count"] == 250
++    assert out["counts"] == {"passed": 249, "failed": 1, "skipped": 0, "not_reported": 0}
++    assert out["status"] == "failed" and out["duration_seconds"] == 4.5
++    assert len(out["results"]) == 250
++    assert out["coverage"] == {"tests_run": 250, "tests_with_line_coverage": 250, "truncated": False}
++    assert "3 sandbox runs" in out["message"]
++
++
++def test_collect_coverage_caps_suite_size_and_reports_truncation(monkeypatch):
++    ctx = _context_with_many_tests(1200)
++    seen = []
++    monkeypatch.setattr(project_api, "_run_sandboxed_tests",
++                        lambda c, sel, **kw: seen.append(len(sel)) or {"status": "completed", "results": {}, "counts": {}})
++    out = _call_collect(ctx)
++    assert sum(seen) == 1000 and len(seen) == 10
++    assert out["coverage"]["truncated"] is True and "first 1000 of 1200" in out["message"]
++
++
++def test_collect_coverage_stops_cleanly_when_sandbox_goes_away(monkeypatch):
++    ctx = _context_with_many_tests(250)
++    state = {"n": 0}
++
++    def fake(context, selected, **kw):
++        state["n"] += 1
++        if state["n"] == 2:
++            return {"status": "timeout", "message": "Sandbox test run exceeded 120 seconds and was stopped."}
++        for n in selected:
++            context.lines[n] = {"pkg/a.py": [[1, 1]]}
++        return {"status": "completed", "results": {}, "counts": {}}
++
++    monkeypatch.setattr(project_api, "_run_sandboxed_tests", fake)
++    out = _call_collect(ctx)
++    assert state["n"] == 2                                                    # no further batches after the failure
++    assert out["status"] == "timeout" and out["message"].startswith("Stopped after 1 of 3 batches")
++    assert out["coverage"]["tests_with_line_coverage"] == 100                 # what was collected is kept
++
++
++def test_collect_coverage_first_batch_unavailable_passes_status_through(monkeypatch):
++    ctx = _context_with_many_tests(5)
++    monkeypatch.setattr(project_api, "_run_sandboxed_tests",
++                        lambda c, sel, **kw: {"status": "unavailable", "message": "Docker is not installed"})
++    assert _call_collect(ctx) == {"status": "unavailable", "message": "Docker is not installed"}

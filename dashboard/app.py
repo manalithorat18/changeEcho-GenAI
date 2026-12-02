@@ -380,6 +380,20 @@ with tab2:
                 st.code(reg.error_message, language="text")
 
 with tab3:
+    known_regression_text = st.text_input(
+        "Known regression test names (comma-separated)",
+        help="Use test IDs confirmed to pass on the baseline and fail on the changed code. Leave blank for observed failures only.",
+    )
+    known_regression_tests = {
+        name.strip() for name in known_regression_text.split(",") if name.strip()
+    }
+    unknown_regression_tests = known_regression_tests.difference(candidate_tests)
+    if unknown_regression_tests:
+        st.error(
+            "Unknown regression test names: "
+            + ", ".join(sorted(unknown_regression_tests)[:10])
+        )
+        known_regression_tests.difference_update(unknown_regression_tests)
     col_t3_head, col_t3_btn = st.columns([3, 1])
     with col_t3_head:
         st.subheader("📊 Comparative Benchmark: ChangeEcho vs Baselines")
@@ -392,7 +406,7 @@ with tab3:
                 trace_scores=trace_scores,
                 llm_scores=llm_res.test_semantic_scores,
                 test_file_path=test_file_path,
-                total_known_regressions=3,
+                known_regression_tests=known_regression_tests,
                 budget_limit=budget_limit
             )
             st.rerun()
@@ -407,7 +421,7 @@ with tab3:
             trace_scores=trace_scores,
             llm_scores=llm_res.test_semantic_scores,
             test_file_path=test_file_path,
-            total_known_regressions=3,
+            known_regression_tests=known_regression_tests,
             budget_limit=budget_limit
         )
 
@@ -418,24 +432,33 @@ with tab3:
         bench_data.append({
             "Approach": name,
             "Tests Executed": m.tests_executed,
-            "Regressions Caught": m.regressions_detected,
-            "Detection Rate (%)": f"{m.detection_rate_pct}%",
-            "Detection Efficiency": m.detection_efficiency,
+            "Observed Failures": m.observed_failure_count,
+            "Known Regressions Caught": (
+                m.regressions_detected if m.regressions_detected is not None else "N/A"
+            ),
+            "Detection Rate (%)": (
+                f"{m.detection_rate_pct}%" if m.detection_rate_pct is not None else "N/A"
+            ),
+            "Detection Efficiency": (
+                m.detection_efficiency if m.detection_efficiency is not None else "N/A"
+            ),
             "Execution Time (s)": m.execution_time_seconds
         })
 
     bench_df = pd.DataFrame(bench_data)
     st.table(bench_df)
 
-    # Bar chart for efficiency
-    st.subheader("Detection Efficiency Comparison (Regressions per Test Execution)")
-    chart_df = pd.DataFrame({
-        "Approach": [d["Approach"] for d in bench_data],
-        "Efficiency (Regressions / Test)": [d["Detection Efficiency"] for d in bench_data]
-    }).set_index("Approach")
-    st.bar_chart(chart_df)
+    if eval_report.ground_truth_available:
+        st.subheader("Detection Efficiency Comparison (Regressions per Test Execution)")
+        chart_df = pd.DataFrame({
+            "Approach": [d["Approach"] for d in bench_data],
+            "Efficiency (Regressions / Test)": [d["Detection Efficiency"] for d in bench_data]
+        }).set_index("Approach")
+        st.bar_chart(chart_df)
 
-    st.success(
-        f"🏆 **Winner: {eval_report.winner_approach}** achieved "
-        f"**+{eval_report.efficiency_gain_over_baseline_a_pct}% higher efficiency** over Baseline A!"
-    )
+    if eval_report.winner_approach:
+        st.success(f"🏆 **Verified winner: {eval_report.winner_approach}**")
+    elif not eval_report.ground_truth_available:
+        st.info("No winner declared: provide known regression test IDs to measure detection rate.")
+    else:
+        st.info("No clear winner: the verified results are tied or no regressions were detected.")

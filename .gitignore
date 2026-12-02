@@ -10,3 +10,9 @@ env/
 reports/
 dist/
 build/
+
+# local benchmark output
+out/
+
+# local Salesforce CLI metadata
+.sf/

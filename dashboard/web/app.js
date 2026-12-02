@@ -379,7 +379,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 budget: parseInt(sliderBudget.value),
                 w_dep: parseFloat(sliderWDep.value),
                 w_trace: parseFloat(sliderWTrace.value),
-                w_llm: parseFloat(sliderWLlm.value)
+                w_llm: parseFloat(sliderWLlm.value),
+                known_regression_tests: document.getElementById("knownRegressionTests").value
+                    .split(",")
+                    .map(name => name.trim())
+                    .filter(Boolean)
             };
 
             const res = await fetch("/api/evaluate", {
@@ -388,8 +392,12 @@ document.addEventListener("DOMContentLoaded", () => {
                 body: JSON.stringify(payload)
             });
             const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || "The benchmark could not be completed.");
             appState.benchmark = data;
             renderBenchmark(data);
+        } catch (error) {
+            winTitle.innerText = "Benchmark unavailable";
+            winDesc.innerText = error.message;
         } finally {
             btnRunBenchmark.innerText = "🔄 Re-Run Benchmark";
             btnRunBenchmark.disabled = false;
@@ -403,12 +411,14 @@ document.addEventListener("DOMContentLoaded", () => {
         data.approaches.forEach(a => {
             const tr = document.createElement("tr");
             const highlight = a.is_proposed ? 'style="font-weight: 700; color: #a5b4fc;"' : '';
+            const efficiency = a.detection_efficiency;
             tr.innerHTML = `
                 <td ${highlight}>${a.name} ${a.is_proposed ? '⭐ (Proposed)' : ''}</td>
                 <td class="text-center">${a.tests_executed}</td>
-                <td class="text-center" style="color: #f43f5e; font-weight: bold;">${a.regressions_detected}</td>
-                <td class="text-center">${a.detection_rate_pct}%</td>
-                <td class="text-center"><strong style="color: #fbbf24;">${a.detection_efficiency.toFixed(3)}</strong></td>
+                <td class="text-center" style="color: #f43f5e; font-weight: bold;">${a.observed_failure_count}</td>
+                <td class="text-center">${a.regressions_detected ?? "N/A"}</td>
+                <td class="text-center">${a.detection_rate_pct == null ? "N/A" : `${a.detection_rate_pct}%`}</td>
+                <td class="text-center"><strong style="color: #fbbf24;">${efficiency == null ? "N/A" : efficiency.toFixed(3)}</strong></td>
                 <td class="text-center">${a.duration}s</td>
             `;
             benchmarkBody.appendChild(tr);
@@ -417,20 +427,28 @@ document.addEventListener("DOMContentLoaded", () => {
             const barRow = document.createElement("div");
             barRow.className = "bar-row";
             const maxEff = 1.0;
-            const pct = Math.min(Math.round((a.detection_efficiency / maxEff) * 100), 100);
+            const pct = efficiency == null ? 0 : Math.min(Math.round((efficiency / maxEff) * 100), 100);
             barRow.innerHTML = `
                 <div class="bar-label">${a.name}</div>
                 <div class="bar-track">
                     <div class="bar-fill ${a.is_proposed ? 'bar-fill-proposed' : 'bar-fill-baseline'}" style="width: ${pct}%">
-                        ${a.detection_efficiency.toFixed(2)} regr/test
+                        ${efficiency == null ? "Not verified" : `${efficiency.toFixed(2)} regr/test`}
                     </div>
                 </div>
             `;
             chartBarsContainer.appendChild(barRow);
         });
 
-        winTitle.innerText = `🏆 ${data.winner} Achieved Highest Detection Efficiency!`;
-        winDesc.innerText = `ChangeEcho detected all real regressions with +${data.efficiency_gain_over_a_pct}% higher efficiency than Baseline A!`;
+        if (data.winner) {
+            winTitle.innerText = `🏆 Verified winner: ${data.winner}`;
+            winDesc.innerText = "Winner selected using observed regression recall and regressions detected per test.";
+        } else if (data.ground_truth_available) {
+            winTitle.innerText = "No clear winner";
+            winDesc.innerText = "The verified results are tied or no regressions were detected.";
+        } else {
+            winTitle.innerText = "No verified winner yet";
+            winDesc.innerText = "Observed failures are shown, but known regression test IDs are needed to measure detection rates.";
+        }
     }
 
     // Event Listeners

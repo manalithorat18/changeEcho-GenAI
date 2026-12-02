@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#edf2ef">
+    <title>ChangeEcho | Change impact analysis</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/intake.css?v=10">
+</head>
+<body>
+    <div class="app-shell">
+        <header class="topbar">
+            <a class="brand" href="/" aria-label="ChangeEcho home">
+                <span class="brand-mark" aria-hidden="true">CE</span>
+                <span class="brand-name">ChangeEcho</span>
+            </a>
+            <div class="topbar-meta"><span class="local-dot"></span> Local analysis workspace <span id="accountEmail" class="account-email" hidden></span><button id="logoutButton" class="quiet-button account-logout" type="button" hidden>Sign out</button></div>
+        </header>
+
+        <main>
+            <section class="intro">
+                <p class="eyebrow">CHANGE IMPACT / REGRESSION TESTING</p>
+                <h1>Know what your change could break.</h1>
+                <p class="intro-copy">Bring a project and its change. ChangeEcho maps affected Python workflows, ranks relevant tests, and reports evidence it could not collect.</p>
+            </section>
+
+            <section class="intake-panel" aria-labelledby="intake-title">
+                <div class="panel-heading">
+                    <div>
+                        <p class="step-label">START ANALYSIS</p>
+                        <h2 id="intake-title">Choose your project input</h2>
+                    </div>
+                    <label class="budget-control" for="testBudget">Test budget
+                        <select id="testBudget" name="budget">
+                            <option value="3">3 tests</option>
+                            <option value="5" selected>5 tests</option>
+                            <option value="10">10 tests</option>
+                            <option value="20">20 tests</option>
+                        </select>
+                    </label>
+                </div>
+
+                <div class="mode-switch" role="tablist" aria-label="Project input type">
+                    <button type="button" class="mode-button active" role="tab" aria-selected="true" data-mode="zip">ZIP versions</button>
+                    <button type="button" class="mode-button" role="tab" aria-selected="false" data-mode="github">GitHub</button>
+                    <button type="button" class="mode-button" role="tab" aria-selected="false" data-mode="diff">Git diff</button>
+                </div>
+
+                <form id="intakeForm">
+                    <section class="mode-panel" data-panel="zip">
+                        <div class="field-grid">
+                            <label class="file-field" for="changedZip">
+                                <span class="field-title">Changed project <span class="required">Required</span></span>
+                                <span class="field-help">ZIP archive of the newer version, up to 40 MB.</span>
+                                <input id="changedZip" type="file" accept=".zip,application/zip">
+                            </label>
+                            <label class="file-field" for="baselineZip">
+                                <span class="field-title">Baseline project <span class="optional">Optional</span></span>
+                                <span class="field-help">Use this when you do not have a Git diff.</span>
+                                <input id="baselineZip" type="file" accept=".zip,application/zip">
+                            </label>
+                        </div>
+                        <label class="text-field" for="zipDiff">
+                            <span class="field-title">Or paste a unified Git diff</span>
+                            <textarea id="zipDiff" rows="4" placeholder="diff --git a/src/example.py b/src/example.py"></textarea>
+                        </label>
+                        <p class="helper-note">Provide either a baseline ZIP or a diff. If both are given, the diff is used as the change description.</p>
+                    </section>
+
+                    <section class="mode-panel hidden" data-panel="github" role="tabpanel" hidden>
+                        <label class="text-field" for="repositoryUrl">
+                            <span class="field-title">Public repository URL</span>
+                            <input id="repositoryUrl" type="url" placeholder="https://github.com/owner/repository" autocomplete="url">
+                        </label>
+                        <div class="field-grid ref-grid">
+                            <label class="text-field" for="baseRef">
+                                <span class="field-title">Baseline branch, tag, or commit</span>
+                                <input id="baseRef" type="text" value="main" placeholder="main">
+                            </label>
+                            <label class="text-field" for="headRef">
+                                <span class="field-title">Changed branch, tag, or commit</span>
+                                <input id="headRef" type="text" placeholder="feature/change">
+                            </label>
+                        </div>
+                        <p class="helper-note">Only public GitHub repositories are supported. Private-repository authentication is not configured.</p>
+                    </section>
+
+                    <section class="mode-panel hidden" data-panel="diff" role="tabpanel" hidden>
+                        <label class="file-field project-context" for="diffProjectZip">
+                            <span class="field-title">Project context ZIP <span class="required">Required</span></span>
+                            <span class="field-help">The changed version of the project. Needed to map diff paths to code and tests.</span>
+                            <input id="diffProjectZip" type="file" accept=".zip,application/zip">
+                        </label>
+                        <label class="text-field" for="customDiff">
+                            <span class="field-title">Unified Git diff</span>
+                            <textarea id="customDiff" rows="7" placeholder="diff --git a/src/example.py b/src/example.py"></textarea>
+                        </label>
+                        <label class="diff-file" for="diffFile">Or choose a .diff / .patch file
+                            <input id="diffFile" type="file" accept=".diff,.patch,text/plain">
+                        </label>
+                    </section>
+
+                    <div class="privacy-note"><span aria-hidden="true">i</span><p>Uploaded code is analyzed from temporary files and is not executed on the host. If Gemini is configured, the diff and related function, workflow, and test names are sent to that provider.</p></div>
+                    <div class="form-footer">
+                        <p id="formMessage" class="form-message" role="status" aria-live="polite"></p>
+                        <button id="analyzeButton" class="primary-button" type="submit"><span>Analyze change</span><span aria-hidden="true">&#8594;</span></button>
+                    </div>
+                </form>
+            </section>
+
+            <footer class="page-footer">Python static analysis · Uploaded projects are temporary · Test execution requires an isolated Docker image</footer>
+        </main>
+    </div>
+    <script src="/static/auth.js?v=1" defer></script>
+    <script src="/static/intake.js?v=3" defer></script>
+</body>
+</html>

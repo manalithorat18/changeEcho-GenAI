@@ -20,6 +20,7 @@ class LLMReasoningResult:
     is_boundary_regression: bool = False
     test_semantic_scores: Dict[str, float] = field(default_factory=dict)
     hypotheses: List[str] = field(default_factory=list)
+    suggested_test_cases: List[str] = field(default_factory=list)
     raw_response: str = ""
     source: str = "OFFLINE_HEURISTIC"  # "GEMINI_API" or "OFFLINE_HEURISTIC"
 
@@ -92,6 +93,7 @@ TASK:
    - Tests directly checking the altered condition or boundary value: 0.90 - 1.00
    - Tests covering downstream business workflows calling the changed code: 0.60 - 0.85
    - Unrelated tests or tests not exercising the change: 0.00 - 0.20
+5. Suggest up to three concise test scenarios as plain language, not executable code. Mark assumptions clearly.
 
 Respond ONLY with a valid JSON object with the following keys:
 {{
@@ -99,6 +101,7 @@ Respond ONLY with a valid JSON object with the following keys:
   "behavioral_impact": "...",
   "is_boundary_regression": true/false,
   "hypotheses": ["hypothesis 1", "hypothesis 2"],
+    "suggested_test_cases": ["scenario 1", "scenario 2"],
   "test_scores": {{
     "test_name": score_float
   }}
@@ -121,6 +124,7 @@ Respond ONLY with a valid JSON object with the following keys:
             is_boundary_regression=parsed.get("is_boundary_regression", False),
             test_semantic_scores=parsed.get("test_scores", {}),
             hypotheses=parsed.get("hypotheses", []),
+            suggested_test_cases=parsed.get("suggested_test_cases", []),
             raw_response=text,
             source="GEMINI_API"
         )
@@ -143,23 +147,38 @@ Respond ONLY with a valid JSON object with the following keys:
         behavioral = "Modified functions may alter return values across dependent callers."
         hypotheses = []
 
+        removed_lines = [line[1:] for line in diff_text.splitlines() if line.startswith("-") and not line.startswith("---")]
+        added_lines = [line[1:] for line in diff_text.splitlines() if line.startswith("+") and not line.startswith("+++")]
+        removed_text = " ".join(removed_lines)
+        added_text = " ".join(added_lines)
+
         # Check for comparison boundary changes
-        if ">=" in diff_text and ">" in diff_text:
+        if ">=" in removed_text and ">" in added_text:
             is_boundary = True
             summary = "Comparison operator mutated from '>=' to '>'. Strict inequality replaces inclusive boundary."
             behavioral = (
-                "Students or entities with values exactly equal to the minimum threshold "
-                "will now be erroneously rejected. Affected downstream processes include application submission "
-                "and candidate filtering."
+                "Inputs exactly equal to the comparison threshold may now take a different branch. "
+                "Callers that rely on the inclusive boundary may also change behavior."
             )
-            hypotheses.append("Candidate with exact boundary value will fail eligibility check.")
-            hypotheses.append("Application submission workflow will reject previously qualified candidates.")
-            hypotheses.append("Recruiter candidate listing will omit boundary students.")
-        elif "<=" in diff_text and "<" in diff_text:
+            hypotheses.append("An input exactly equal to the threshold may no longer satisfy the condition.")
+            hypotheses.append("Affected callers may propagate the changed boundary result into downstream behavior.")
+        elif "<=" in removed_text and "<" in added_text:
             is_boundary = True
             summary = "Comparison operator mutated from '<=' to '<'. Strict inequality replaces inclusive boundary."
             behavioral = "Exact boundary upper limits are no longer accepted."
             hypotheses.append("Inputs equal to upper threshold will fail boundary validation.")
+
+        if is_boundary:
+            suggested_test_cases = [
+                "Use an input exactly equal to the changed comparison threshold and assert the intended result.",
+                "Exercise affected callers with values at, just below, and just above the threshold.",
+            ]
+        else:
+            target = ", ".join(modified_functions) or "the modified behavior"
+            suggested_test_cases = [
+                f"Add a regression test that verifies the changed behavior in {target}.",
+                "Cover an edge case and one representative downstream workflow identified by the dependency analysis.",
+            ]
 
         test_scores: Dict[str, float] = {}
 
@@ -191,6 +210,7 @@ Respond ONLY with a valid JSON object with the following keys:
             is_boundary_regression=is_boundary,
             test_semantic_scores=test_scores,
             hypotheses=hypotheses,
+            suggested_test_cases=suggested_test_cases,
             raw_response="Synthesized via offline semantic reasoning engine.",
             source="OFFLINE_HEURISTIC"
         )

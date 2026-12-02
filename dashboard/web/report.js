@@ -58,7 +58,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     async function waitForGithubActionJob(jobId) {
-        const deadline = Date.now() + 12 * 60 * 1000;
+        const deadline = Date.now() + 27 * 60 * 1000;
         reportMessage.textContent = "The test job is running on the free GitHub Actions runner...";
         while (Date.now() < deadline) {
             const job = await getJson(`/api/project/actions-jobs/${encodeURIComponent(jobId)}`);

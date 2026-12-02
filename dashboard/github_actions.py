@@ -9,7 +9,7 @@ import re
 import time
 import uuid
 import zipfile
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
@@ -22,7 +22,7 @@ WORKFLOW_FILE = "changeecho-public-tests.yml"
 MAX_INPUT_CHARS = 50000
 MAX_ARTIFACT_BYTES = 20 * 1024 * 1024
 MAX_RESULT_BYTES = 50 * 1024 * 1024
-RUN_TIMEOUT_SECONDS = 600
+RUN_TIMEOUT_SECONDS = 1500
 POLL_INTERVAL_SECONDS = 3
 
 
@@ -62,6 +62,7 @@ def _request(
             "Authorization": f"Bearer {token}",
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "ChangeEcho/1.0",
+            "Cache-Control": "no-cache",
             **({"Content-Type": "application/json"} if encoded_body is not None else {}),
         },
     )
@@ -128,6 +129,17 @@ class _NoRedirectHandler(HTTPRedirectHandler):
         return None
 
 
+def _find_workflow_run(runs: List[Dict], display_title: str) -> Optional[Dict]:
+    return next(
+        (
+            item for item in runs
+            if isinstance(item, dict)
+            and display_title in {item.get("display_title"), item.get("name")}
+        ),
+        None,
+    )
+
+
 def _result_from_artifact(data: bytes, request_id: str) -> Dict:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -184,7 +196,7 @@ def run_job(context: ProjectContext, operation: str, payload: Dict) -> Dict:
 
     deadline = time.monotonic() + RUN_TIMEOUT_SECONDS
     run = None
-    runs_url = f"{api_root}/actions/workflows/{quote(WORKFLOW_FILE, safe='')}/runs?event=workflow_dispatch&branch={quote(ref, safe='')}&per_page=50"
+    runs_url = f"{api_root}/actions/workflows/{quote(WORKFLOW_FILE, safe='')}/runs?event=workflow_dispatch&branch={quote(ref, safe='')}&per_page=100"
     while time.monotonic() < deadline:
         _, response = _request(runs_url, token)
         try:
@@ -192,14 +204,7 @@ def run_job(context: ProjectContext, operation: str, payload: Dict) -> Dict:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise GitHubActionsError("GitHub returned an invalid workflow run list.") from exc
         runs = data.get("workflow_runs", []) if isinstance(data, dict) else []
-        run = next(
-            (
-                item for item in runs
-                if isinstance(item, dict)
-                and item.get("display_title") == display_title
-            ),
-            None,
-        )
+        run = _find_workflow_run(runs, display_title) if isinstance(runs, list) else None
         if run and run.get("status") == "completed":
             break
         time.sleep(POLL_INTERVAL_SECONDS)

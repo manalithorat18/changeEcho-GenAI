@@ -110,6 +110,13 @@ def test_run_job_matches_new_dispatch_without_nonexistent_timestamp_field(monkey
     assert "test-token" not in json.dumps(dispatched)
 
 
+def test_run_lookup_accepts_github_workflow_name_field():
+    title = "ChangeEcho remote test request-id"
+    run = {"name": title, "id": 42}
+
+    assert github_actions._find_workflow_run([run], title) is run
+
+
 def test_action_job_status_is_only_visible_to_owning_user(monkeypatch):
     job = {
         "job_id": "job-1",

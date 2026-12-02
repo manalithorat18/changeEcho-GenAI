@@ -2,6 +2,7 @@
 
 import ast
 import json
+import logging
 import os
 import re
 import shutil
@@ -9,12 +10,15 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Dict, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from dashboard import github_actions
 from src.agents import AgentResult, AgentState, AgentStatus
 from src.agents.change_understanding_agent import ChangeUnderstandingAgent
 from src.agents.release_risk_agent import ReleaseRiskAgent
@@ -31,6 +35,11 @@ from src.test_selector import TestSelector
 
 router = APIRouter()
 project_intake = ProjectIntake()
+logger = logging.getLogger(__name__)
+MAX_ACTIVE_GITHUB_ACTION_JOBS = 4
+GITHUB_ACTION_JOB_RETENTION_SECONDS = 1800
+github_action_jobs: Dict[str, Dict] = {}
+github_action_jobs_lock = threading.Lock()
 
 
 def _refresh_verification_and_release(report: Dict):
@@ -59,6 +68,136 @@ def _get_owned_context(session_id: str, user_id: str) -> ProjectContext:
     if context.owner_user_id != user_id:
         raise HTTPException(status_code=404, detail="Analysis session not found.")
     return context
+
+
+def _update_github_action_job(job_id: str, **updates):
+    with github_action_jobs_lock:
+        job = github_action_jobs.get(job_id)
+        if job is not None:
+            job.update(updates)
+
+
+def _purge_expired_github_action_jobs(now: float):
+    expired = [
+        job_id for job_id, job in github_action_jobs.items()
+        if job["status"] in {"completed", "failed"}
+        and now - job["created_at"] > GITHUB_ACTION_JOB_RETENTION_SECONDS
+    ]
+    for job_id in expired:
+        github_action_jobs.pop(job_id, None)
+
+
+def _run_github_action_job(job_id: str, context: ProjectContext, operation: str, payload: Dict):
+    _update_github_action_job(job_id, status="running")
+    try:
+        action_result = github_actions.run_job(context, operation, payload)
+        if action_result.get("status") != "completed":
+            _update_github_action_job(
+                job_id,
+                status="failed",
+                message=action_result.get("message", "The GitHub Actions runner could not complete the request."),
+                github_actions_url=action_result.get("github_actions_url"),
+            )
+            return
+
+        context.traces = action_result.get("traces", {})
+        context.lines = action_result.get("lines", {})
+        if context.latest_report is not None:
+            for key, value in action_result.get("report", {}).items():
+                context.latest_report[key] = value
+            context.latest_report["traces"] = context.traces
+            context.latest_report["trace_count"] = len(context.traces)
+            candidate_tests = context.latest_report.get("candidate_tests", [])
+            context.latest_report["coverage_signal"] = {
+                "mode": "line" if context.lines else "function" if context.traces else "none",
+                "tests_with_function_traces": len(context.traces),
+                "tests_with_line_coverage": len(context.lines),
+                "tests_total": len(candidate_tests),
+            }
+            warnings = [
+                warning for warning in context.latest_report.get("warnings", [])
+                if not warning.startswith((
+                    "No execution traces are available yet.",
+                    "Execution traces cover ",
+                ))
+            ]
+            if not context.traces and candidate_tests:
+                warnings.append(
+                    "No execution traces are available yet. Run the prioritized tests in the isolated sandbox to collect traces."
+                )
+            elif context.traces and len(context.traces) < len(candidate_tests):
+                warnings.append(
+                    f"Execution traces cover {len(context.traces)} of {len(candidate_tests)} tests. "
+                    "Use 'Collect coverage' once so every test can be scored by the code it actually runs."
+                )
+            context.latest_report["warnings"] = warnings
+            _refresh_verification_and_release(context.latest_report)
+
+        _update_github_action_job(
+            job_id,
+            status="completed",
+            result=action_result.get("result"),
+            github_actions_url=action_result.get("github_actions_url"),
+        )
+    except github_actions.GitHubActionsError as exc:
+        _update_github_action_job(job_id, status="failed", message=str(exc))
+    except Exception:
+        logger.exception("Unexpected error while running GitHub Actions job %s", job_id)
+        _update_github_action_job(
+            job_id,
+            status="failed",
+            message="The GitHub Actions job failed unexpectedly. Check the Actions run for details.",
+        )
+
+
+def _queue_github_action_job(
+    context: ProjectContext,
+    operation: str,
+    payload: Dict,
+):
+    if not github_actions.is_configured(context):
+        raise HTTPException(
+            status_code=503,
+            detail="Hosted tests require a public GitHub project and CHANGEECHO_GITHUB_ACTIONS_TOKEN on the dashboard service.",
+        )
+
+    now = time.time()
+    with github_action_jobs_lock:
+        _purge_expired_github_action_jobs(now)
+
+        active_count = sum(
+            job["status"] in {"queued", "running"}
+            for job in github_action_jobs.values()
+        )
+        if active_count >= MAX_ACTIVE_GITHUB_ACTION_JOBS:
+            raise HTTPException(
+                status_code=503,
+                detail="The dashboard already has the maximum number of active GitHub Actions jobs. Try again shortly.",
+            )
+
+        job_id = uuid.uuid4().hex
+        github_action_jobs[job_id] = {
+            "job_id": job_id,
+            "session_id": context.session_id,
+            "owner_user_id": context.owner_user_id,
+            "status": "queued",
+            "created_at": now,
+        }
+
+    worker = threading.Thread(
+        target=_run_github_action_job,
+        args=(job_id, context, operation, payload),
+        daemon=True,
+    )
+    worker.start()
+    return JSONResponse(
+        status_code=202,
+        content={
+            "job_id": job_id,
+            "status": "queued",
+            "message": "The public GitHub project was queued for isolated testing on GitHub Actions.",
+        },
+    )
 
 
 class ZipIntakeRequest(BaseModel):
@@ -963,8 +1102,11 @@ def analyze_project(
             f"Execution traces cover {len(context.traces)} of {len(candidate_tests)} tests. "
             "Use 'Collect coverage' once so every test can be scored by the code it actually runs."
         )
-    if not os.environ.get("CHANGEECHO_SANDBOX_IMAGE"):
-        warnings.append("Test execution is disabled until CHANGEECHO_SANDBOX_IMAGE points to a prebuilt, trusted test image.")
+    sandbox_image = "" if os.environ.get("RENDER") else os.environ.get("CHANGEECHO_SANDBOX_IMAGE", "")
+    if not sandbox_image and not github_actions.is_configured(context):
+        warnings.append(
+            "Test execution is disabled until a trusted Docker image or GitHub Actions token for a public repository is configured."
+        )
     if llm_result.source != "GEMINI_API":
         warnings.append("AI analysis is using the offline heuristic; semantic findings may be less complete than an LLM review.")
 
@@ -986,7 +1128,6 @@ def analyze_project(
         impact_map,
         selected_tests,
     )
-    sandbox_image = os.environ.get("CHANGEECHO_SANDBOX_IMAGE", "")
     report = {
         "session_id": context.session_id,
         "project_name": context.project_name,
@@ -1043,7 +1184,12 @@ def analyze_project(
         },
         "project_comparison": comparison_report,
         "warnings": warnings,
-        "sandbox_configured": bool(sandbox_image),
+        "sandbox_configured": bool(sandbox_image) or github_actions.is_configured(context),
+        "execution_backend": (
+            "github-actions" if github_actions.is_configured(context)
+            else "docker" if sandbox_image
+            else "unavailable"
+        ),
         "sandbox_image": sandbox_image,
         "baseline_available": context.baseline_root is not None,
     }
@@ -1086,6 +1232,21 @@ def get_project_report(session_id: str, request: Request):
     return context.latest_report
 
 
+@router.get("/api/project/actions-jobs/{job_id}")
+def get_github_action_job(job_id: str, http_request: Request):
+    user_id = http_request.state.user["user_id"]
+    with github_action_jobs_lock:
+        _purge_expired_github_action_jobs(time.time())
+        job = github_action_jobs.get(job_id)
+        if job is None or job["owner_user_id"] != user_id:
+            raise HTTPException(status_code=404, detail="GitHub Actions job not found.")
+        return {
+            key: job[key]
+            for key in ("job_id", "status", "message", "result", "github_actions_url")
+            if key in job
+        }
+
+
 @router.post("/api/project/analyze")
 def reanalyze_project(request: ProjectAnalysisRequest, http_request: Request):
     try:
@@ -1103,6 +1264,12 @@ def _run_sandboxed_tests(
     persist_traces: bool = True,
     container_suffix: str = "",
 ):
+    if os.environ.get("RENDER"):
+        if context.source != "Public GitHub repository":
+            message = "Render only runs public GitHub projects through GitHub Actions; ZIP uploads are not executed on the hosted service."
+        else:
+            message = "Hosted testing is unavailable until the GitHub Actions token is configured; tests were not run on Render."
+        return {"status": "unavailable", "message": message}
     root = (project_root or context.project_root).resolve()
     allowed_roots = {context.project_root.resolve()}
     if context.baseline_root:
@@ -1271,6 +1438,12 @@ def run_project_tests(request: ProjectRunTestsRequest, http_request: Request):
         context = _get_owned_context(request.session_id, http_request.state.user["user_id"])
     except IntakeError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if github_actions.is_configured(context):
+        return _queue_github_action_job(
+            context,
+            "run-tests",
+            {"test_names": request.test_names},
+        )
     result = _run_sandboxed_tests(context, request.test_names)
     if context.latest_report is not None and result["status"] in {"completed", "failed"}:
         context.latest_report["test_execution"] = {
@@ -1298,6 +1471,8 @@ def collect_project_coverage(request: ProjectSessionRequest, http_request: Reque
         raise HTTPException(status_code=400, detail="No existing Python tests were discovered in this project.")
     selected = names[:MAX_COVERAGE_TESTS]
     batches = [selected[i:i + COVERAGE_BATCH_SIZE] for i in range(0, len(selected), COVERAGE_BATCH_SIZE)]
+    if github_actions.is_configured(context):
+        return _queue_github_action_job(context, "collect-coverage", {})
 
     counts = {"passed": 0, "failed": 0, "skipped": 0, "not_reported": 0}
     results: Dict[str, str] = {}
@@ -1379,6 +1554,12 @@ def compare_project_tests(request: ProjectCompareTestsRequest, http_request: Req
         raise HTTPException(
             status_code=400,
             detail="None of the selected tests exist in both the baseline and modified projects.",
+        )
+    if github_actions.is_configured(context):
+        return _queue_github_action_job(
+            context,
+            "compare-tests",
+            {"test_names": request.test_names},
         )
 
     baseline_result = _run_sandboxed_tests(
@@ -1526,6 +1707,12 @@ def evaluate_project_selection(
         raise HTTPException(
             status_code=400,
             detail="No tests were found in both the baseline and modified projects.",
+        )
+    if github_actions.is_configured(context):
+        return _queue_github_action_job(
+            context,
+            "evaluate-selection",
+            {"budget": request.budget},
         )
 
     baseline_run = _run_complete_test_suite(
@@ -1827,6 +2014,12 @@ def run_test_proposals(request: RunTestProposalsRequest, http_request: Request):
         raise HTTPException(status_code=409, detail="Only approved test proposals can be executed.")
     if not context.latest_report.get("sandbox_configured"):
         raise HTTPException(status_code=503, detail="Test execution is disabled until a trusted Docker image is configured.")
+    if github_actions.is_configured(context):
+        return _queue_github_action_job(
+            context,
+            "run-test-proposals",
+            {"proposal_ids": request.proposal_ids, "proposals": proposals},
+        )
 
     result = _run_sandboxed_test_proposals(context, proposals)
     if result["status"] in {"completed", "failed"}:
@@ -1862,6 +2055,12 @@ def compare_test_proposals(request: CompareTestProposalsRequest, http_request: R
         raise HTTPException(status_code=404, detail="One or more test proposals were not found.")
     if any(proposal["status"] not in {"APPROVED", "EXECUTED"} for proposal in proposals):
         raise HTTPException(status_code=409, detail="Only approved test proposals can be compared.")
+    if github_actions.is_configured(context):
+        return _queue_github_action_job(
+            context,
+            "compare-test-proposals",
+            {"proposal_ids": request.proposal_ids, "proposals": proposals},
+        )
 
     baseline_root = context.baseline_root
     modified_root = context.project_root

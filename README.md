@@ -123,12 +123,14 @@ For a restricted preview, set `CHANGEECHO_ALLOWED_SIGNUP_EMAILS` to a comma-sepa
 
 The current project intake supports Python AST analysis. For ZIP input, provide the changed project and either a baseline ZIP or a unified Git diff. GitHub input compares public refs; private repository authentication is not configured. Reports call out missing tests, traces, parse issues, and unsupported changed files instead of treating them as analyzed.
 
-Uploaded project code is not executed on the host. To enable test execution, configure a prebuilt Docker image that contains `pytest` and the project's test dependencies, then start the dashboard:
+Uploaded project code is not executed on the host. For local test execution, configure a prebuilt Docker image that contains `pytest` and the project's test dependencies, then start the dashboard:
 ```powershell
 $env:CHANGEECHO_SANDBOX_IMAGE = "my-python-test-image:latest"
 python -m dashboard.server
 ```
 Tests run with networking disabled, a read-only project mount, and container resource limits. If Docker or the configured image is unavailable, ChangeEcho reports that execution was skipped. For supported comparison-boundary changes, simple guard-condition changes, and literal return-value changes, the report may include an executable pytest proposal with inputs, expected behavior, and reasoning when those details can be inferred safely. Proposals remain drafts until approved or rejected; only approved proposals can run in the sandbox. Use **Compare approved proposals against baseline** to run the same generated tests on both project trees and distinguish confirmed regressions from failures that also occur on the baseline. The Test Verification Agent classifies observed outcomes, while the Release Risk Agent combines them with predicted risks and uncovered tests; predictions are not reported as observed failures, and passing tests do not prove a release is safe.
+
+For the Render deployment, public GitHub projects can instead use the free GitHub Actions runner. Create a fine-grained GitHub token restricted to the ChangeEcho repository with **Actions: Read and write**, then add it to Render as the secret environment variable `CHANGEECHO_GITHUB_ACTIONS_TOKEN`. Do not put the token in source code or send it through the dashboard. The workflow `.github/workflows/changeecho-public-tests.yml` accepts public repository URLs and refs, builds a temporary Docker image, runs the requested test operation in the existing network-disabled sandbox, and returns a short-lived result artifact. The dashboard polls asynchronously so a GitHub job does not occupy a Render request until it finishes. This hosted path intentionally does not run ZIP uploads or private repositories; they remain available only through a local Docker setup. GitHub Actions free usage limits and repository policies still apply.
 
 ---
 

@@ -48,6 +48,9 @@ class ProjectContext:
     # nodeid -> {relative source file -> [[first, last], ...]} executed lines, recorded on the modified tree
     lines: Dict[str, Dict[str, List[List[int]]]] = field(default_factory=dict)
     latest_report: Optional[Dict] = None
+    github_repository_url: Optional[str] = None
+    github_base_ref: Optional[str] = None
+    github_head_ref: Optional[str] = None
 
 
 class ProjectIntake:
@@ -117,7 +120,7 @@ class ProjectIntake:
             diff_text, warnings = self._build_diff(baseline_root, project_root)
             if not diff_text.strip():
                 raise IntakeError("The selected GitHub refs contain no detectable source differences.")
-            return self._save_context(
+            context = self._save_context(
                 temp_dir,
                 project_root,
                 diff_text,
@@ -127,6 +130,10 @@ class ProjectIntake:
                 baseline_root=baseline_root,
                 baseline_name=f"Baseline: {base_ref}",
             )
+            context.github_repository_url = f"https://github.com/{owner}/{repository}"
+            context.github_base_ref = base_ref
+            context.github_head_ref = head_ref
+            return context
         except Exception:
             temp_dir.cleanup()
             raise

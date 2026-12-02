@@ -53,7 +53,42 @@ document.addEventListener("DOMContentLoaded", async () => {
         window.changeEchoHandleUnauthorized(response);
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || "The request could not be completed.");
+        if (response.status === 202 && data.job_id) return waitForGithubActionJob(data.job_id);
         return data;
+    }
+
+    async function waitForGithubActionJob(jobId) {
+        const deadline = Date.now() + 12 * 60 * 1000;
+        reportMessage.textContent = "The test job is running on the free GitHub Actions runner...";
+        while (Date.now() < deadline) {
+            const job = await getJson(`/api/project/actions-jobs/${encodeURIComponent(jobId)}`);
+            if (job.status === "completed") {
+                if (!job.result || typeof job.result !== "object") {
+                    throw new Error("The GitHub Actions job completed without returning a test result.");
+                }
+                if (job.github_actions_url) {
+                    job.result.github_actions_url = job.github_actions_url;
+                    reportMessage.replaceChildren(document.createTextNode("Completed on GitHub Actions. "));
+                    const link = document.createElement("a");
+                    link.href = job.github_actions_url;
+                    link.target = "_blank";
+                    link.rel = "noopener noreferrer";
+                    link.textContent = "View runner log";
+                    reportMessage.appendChild(link);
+                }
+                return job.result;
+            }
+            if (job.status === "failed") {
+                const runLink = job.github_actions_url ? ` View the run: ${job.github_actions_url}` : "";
+                const message = `${job.message || "The GitHub Actions test job failed."}${runLink}`;
+                reportMessage.textContent = message;
+                throw new Error(message);
+            }
+            await new Promise((resolve) => window.setTimeout(resolve, 2500));
+        }
+        const message = "The GitHub Actions job is still running. Check the Actions workflow before retrying.";
+        reportMessage.textContent = message;
+        throw new Error(message);
     }
 
     async function getJson(url) {
@@ -401,7 +436,9 @@ document.addEventListener("DOMContentLoaded", async () => {
                 label: "Isolated execution",
                 value: data.sandbox_configured ? "Sandbox configured" : "Sandbox unavailable",
                 note: data.sandbox_configured
-                    ? "Tests can run only when Docker and the configured image are available."
+                    ? data.execution_backend === "github-actions"
+                        ? "Public GitHub projects run in a network-disabled Docker sandbox on the free GitHub Actions runner."
+                        : "Tests run in a network-disabled Docker sandbox using the configured image."
                     : "Predictions have not been verified by running tests.",
                 status: data.sandbox_configured ? "Ready to try" : "Needs setup",
             },
@@ -879,7 +916,9 @@ document.addEventListener("DOMContentLoaded", async () => {
         benchmarkSelectionButton.disabled = !(data.sandbox_configured && data.baseline_available && data.tests_found > 0);
         collectCoverageButton.disabled = !(data.sandbox_configured && data.tests_found > 0);
         document.getElementById("sandboxNote").textContent = data.sandbox_configured
-            ? (data.baseline_available
+            ? data.execution_backend === "github-actions"
+                ? "Tests run asynchronously in a network-disabled Docker sandbox on GitHub Actions for public GitHub repositories."
+                : (data.baseline_available
                 ? "Run selected tests or compare matching tests against the baseline in isolated containers."
                 : (data.selected_tests.length ? "Runs tests in priority order with network disabled and resource limits." : "No existing tests to execute."))
             : "Execution is off until a trusted Docker image is configured.";
@@ -904,7 +943,9 @@ document.addEventListener("DOMContentLoaded", async () => {
         runTestsButton.textContent = "Running selected tests...";
         executionResult.classList.remove("hidden");
         executionResult.replaceChildren();
-        addText(executionResult, "p", "Tests are running in a network-disabled Docker container.");
+        addText(executionResult, "p", latestReport.execution_backend === "github-actions"
+            ? "Tests are running on GitHub Actions in a network-disabled Docker container."
+            : "Tests are running in a network-disabled Docker container.");
         try {
             const result = await postJson("/api/project/run-tests", {
                 session_id: latestReport.session_id,
@@ -958,7 +999,9 @@ document.addEventListener("DOMContentLoaded", async () => {
         collectCoverageButton.textContent = "Collecting coverage...";
         executionResult.classList.remove("hidden");
         executionResult.replaceChildren();
-        addText(executionResult, "p", "Running the suite once in a network-disabled Docker container to record which lines each test executes.");
+        addText(executionResult, "p", latestReport.execution_backend === "github-actions"
+            ? "Running the suite on GitHub Actions in a network-disabled Docker container to record which lines each test executes."
+            : "Running the suite once in a network-disabled Docker container to record which lines each test executes.");
         try {
             const result = await postJson("/api/project/collect-coverage", { session_id: latestReport.session_id });
             executionResult.replaceChildren();
@@ -989,7 +1032,9 @@ document.addEventListener("DOMContentLoaded", async () => {
         compareTestsButton.textContent = "Comparing project versions...";
         comparisonResult.classList.remove("hidden");
         comparisonResult.replaceChildren();
-        addText(comparisonResult, "p", "Running the same selected tests against baseline and modified projects in separate network-disabled Docker containers.");
+        addText(comparisonResult, "p", latestReport.execution_backend === "github-actions"
+            ? "Running the same selected tests on GitHub Actions against baseline and modified projects in separate network-disabled Docker containers."
+            : "Running the same selected tests against baseline and modified projects in separate network-disabled Docker containers.");
         try {
             const result = await postJson("/api/project/compare-tests", {
                 session_id: latestReport.session_id,

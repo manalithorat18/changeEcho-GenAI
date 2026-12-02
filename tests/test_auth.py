@@ -12,6 +12,7 @@ from dashboard.project_api import project_intake
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("CHANGEECHO_AUTH_DB_PATH", str(tmp_path / "accounts.sqlite3"))
+    monkeypatch.delenv("CHANGEECHO_ALLOWED_SIGNUP_EMAILS", raising=False)
     with TestClient(app) as test_client:
         yield test_client
 
@@ -62,6 +63,17 @@ def test_signup_validates_password_and_rejects_duplicate_email(client):
 
     assert duplicate.status_code == 409
     assert "Sign in instead" in duplicate.json()["detail"]
+
+
+def test_signup_allowlist_rejects_other_emails_and_allows_configured_email(client, monkeypatch):
+    monkeypatch.setenv("CHANGEECHO_ALLOWED_SIGNUP_EMAILS", "owner@example.com")
+
+    rejected = _create_account(client, "other@example.com")
+    accepted = _create_account(client, "OWNER@example.com")
+
+    assert rejected.status_code == 403
+    assert accepted.status_code == 200
+    assert accepted.json()["user"]["email"] == "owner@example.com"
 
 
 def test_login_rejects_wrong_password_and_creates_session_for_valid_password(client):

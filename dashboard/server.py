@@ -102,6 +102,14 @@ async def require_authenticated_session(request: Request, call_next):
 
 @app.post("/api/auth/signup")
 def signup(request: AuthRequest, http_request: Request):
+    allowed_emails = {
+        email.strip().lower()
+        for email in os.environ.get("CHANGEECHO_ALLOWED_SIGNUP_EMAILS", "").split(",")
+        if email.strip()
+    }
+    if allowed_emails and request.email.strip().lower() not in allowed_emails:
+        raise HTTPException(status_code=403, detail="Registration is not available for this email.")
+
     try:
         user, token, lifetime = register(request.email, request.password, request.remember)
     except AccountAlreadyExists as exc:

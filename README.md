@@ -119,6 +119,8 @@ The dashboard requires a local account. On the first visit, choose **Create acco
 
 Accounts and revocable server-side sessions are stored in SQLite at `~/.changeecho/auth.sqlite3` (on Windows, under your user profile). Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes; browser cookies contain opaque session tokens and are marked HttpOnly and SameSite=Lax. To select a different database location, set `CHANGEECHO_AUTH_DB_PATH` before starting the server. This is a local dashboard account system, not a substitute for a managed identity provider when exposing the service to the public internet; use HTTPS and protect the database file in any shared deployment.
 
+For a restricted preview, set `CHANGEECHO_ALLOWED_SIGNUP_EMAILS` to a comma-separated allowlist of account emails. When unset, signup remains open for local development.
+
 The current project intake supports Python AST analysis. For ZIP input, provide the changed project and either a baseline ZIP or a unified Git diff. GitHub input compares public refs; private repository authentication is not configured. Reports call out missing tests, traces, parse issues, and unsupported changed files instead of treating them as analyzed.
 
 Uploaded project code is not executed on the host. To enable test execution, configure a prebuilt Docker image that contains `pytest` and the project's test dependencies, then start the dashboard:

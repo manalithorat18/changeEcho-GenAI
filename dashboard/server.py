@@ -5,6 +5,7 @@ live pytest execution, and comparative benchmarking.
 Serves the modern Single-Page Application (SPA).
 """
 import inspect
+import hmac
 import json
 import os
 import sys
@@ -51,6 +52,7 @@ class AuthRequest(BaseModel):
     email: str = Field(max_length=254)
     password: str = Field(min_length=8, max_length=128)
     remember: bool = False
+    invite_code: str = Field(default="", max_length=128)
 
 
 class LoginRequest(BaseModel):
@@ -107,8 +109,14 @@ def signup(request: AuthRequest, http_request: Request):
         for email in os.environ.get("CHANGEECHO_ALLOWED_SIGNUP_EMAILS", "").split(",")
         if email.strip()
     }
-    if allowed_emails and request.email.strip().lower() not in allowed_emails:
-        raise HTTPException(status_code=403, detail="Registration is not available for this email.")
+    configured_invite_code = os.environ.get("CHANGEECHO_SIGNUP_INVITE_CODE", "")
+    if allowed_emails or configured_invite_code:
+        if (
+            not configured_invite_code
+            or not hmac.compare_digest(request.invite_code, configured_invite_code)
+            or (allowed_emails and request.email.strip().lower() not in allowed_emails)
+        ):
+            raise HTTPException(status_code=403, detail="Registration is not available with these details.")
 
     try:
         user, token, lifetime = register(request.email, request.password, request.remember)

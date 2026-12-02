@@ -13,14 +13,15 @@ from dashboard.project_api import project_intake
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("CHANGEECHO_AUTH_DB_PATH", str(tmp_path / "accounts.sqlite3"))
     monkeypatch.delenv("CHANGEECHO_ALLOWED_SIGNUP_EMAILS", raising=False)
+    monkeypatch.delenv("CHANGEECHO_SIGNUP_INVITE_CODE", raising=False)
     with TestClient(app) as test_client:
         yield test_client
 
 
-def _create_account(client, email="dev@example.com", password="changeecho-pass"):
+def _create_account(client, email="dev@example.com", password="changeecho-pass", invite_code=""):
     return client.post(
         "/api/auth/signup",
-        json={"email": email, "password": password},
+        json={"email": email, "password": password, "invite_code": invite_code},
     )
 
 
@@ -65,15 +66,26 @@ def test_signup_validates_password_and_rejects_duplicate_email(client):
     assert "Sign in instead" in duplicate.json()["detail"]
 
 
-def test_signup_allowlist_rejects_other_emails_and_allows_configured_email(client, monkeypatch):
+def test_signup_restrictions_require_allowlisted_email_and_invite_code(client, monkeypatch):
     monkeypatch.setenv("CHANGEECHO_ALLOWED_SIGNUP_EMAILS", "owner@example.com")
+    monkeypatch.setenv("CHANGEECHO_SIGNUP_INVITE_CODE", "private-preview-code")
 
-    rejected = _create_account(client, "other@example.com")
-    accepted = _create_account(client, "OWNER@example.com")
+    wrong_email = _create_account(client, "other@example.com", invite_code="private-preview-code")
+    wrong_code = _create_account(client, "owner@example.com", invite_code="incorrect")
+    accepted = _create_account(client, "OWNER@example.com", invite_code="private-preview-code")
 
-    assert rejected.status_code == 403
+    assert wrong_email.status_code == 403
+    assert wrong_code.status_code == 403
     assert accepted.status_code == 200
     assert accepted.json()["user"]["email"] == "owner@example.com"
+
+
+def test_signup_allowlist_fails_closed_without_invite_code(client, monkeypatch):
+    monkeypatch.setenv("CHANGEECHO_ALLOWED_SIGNUP_EMAILS", "owner@example.com")
+
+    rejected = _create_account(client, "owner@example.com")
+
+    assert rejected.status_code == 403
 
 
 def test_login_rejects_wrong_password_and_creates_session_for_valid_password(client):

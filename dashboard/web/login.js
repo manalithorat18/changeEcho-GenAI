@@ -4,6 +4,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     const password = document.getElementById("loginPassword");
     const confirmPasswordField = document.getElementById("confirmPasswordField");
     const confirmPassword = document.getElementById("confirmPassword");
+    const signupInviteCodeField = document.getElementById("signupInviteCodeField");
+    const signupInviteCode = document.getElementById("signupInviteCode");
     const togglePassword = document.getElementById("togglePassword");
     const message = document.getElementById("loginMessage");
     const title = document.getElementById("login-title");
@@ -48,8 +50,10 @@ document.addEventListener("DOMContentLoaded", async () => {
             : "Sign in to continue to ChangeEcho.";
         submit.textContent = signingUp ? "Create account →" : "Sign in →";
         confirmPasswordField.hidden = !signingUp;
+        signupInviteCodeField.hidden = !signingUp;
         confirmPassword.required = signingUp;
         confirmPassword.value = "";
+        signupInviteCode.value = "";
         remember.closest(".remember-control").hidden = signingUp;
         password.autocomplete = signingUp ? "new-password" : "current-password";
         passwordHint.textContent = signingUp ? "At least 8 characters" : "";
@@ -88,6 +92,7 @@ document.addEventListener("DOMContentLoaded", async () => {
                     email: email.value,
                     password: password.value,
                     remember: !signingUp && remember.checked,
+                    invite_code: signingUp ? signupInviteCode.value : "",
                 }),
             });
             const result = await response.json();
